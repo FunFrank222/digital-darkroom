@@ -1,0 +1,49 @@
+# 数字信号与图像处理修图软件
+
+本仓库用于课程小组作业“修图软件”的开发与版本管理。推荐实现为 Python 桌面应用：使用 PySide6 搭建界面框架，使用 OpenCV 和 NumPy 实现图像算法，使用 Pillow 完成中文文字绘制。
+
+当前阶段已完成：
+
+- 阅读任务书与报告模板
+- 将硬性要求拆成开发功能、算法方案与验收项
+- 建立 Git 版本基线
+
+详细方案见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)。
+
+## 建议目录结构
+
+```text
+photo-editor/
+├─ app.py                    # 程序入口
+├─ requirements.txt          # Python 依赖
+├─ src/
+│  ├─ ui/                    # PySide6 主窗口、工具面板、画布
+│  ├─ core/                  # 图像文档、操作历史、渲染管线
+│  ├─ operations/            # 基础图像处理算法
+│  ├─ advanced/              # 去雾、水印、人脸检测和美颜
+│  └─ utils/                 # 色彩空间、文件、性能辅助函数
+├─ assets/                   # 图标、字体说明、模型说明
+├─ models/                   # 人脸检测模型（大文件不建议直接提交）
+├─ tests/                    # 单元测试与回归图像测试
+├─ test_images/              # 自建或获授权的测试图片
+└─ docs/                     # 报告素材、截图与实验数据
+```
+
+## Git 使用约定
+
+- `main`：始终保持可运行、可演示。
+- 每个功能使用独立分支，例如 `feature/crop`、`feature/dehaze`。
+- 每完成一个可验证的小功能就提交一次，不把多个无关功能塞进一个提交。
+- 建议提交格式：`feat: 增加裁剪工具`、`fix: 修正曝光溢出`、`test: 增加去雾对比测试`、`docs: 补充实验结果`。
+- 演示稳定版本打标签，例如 `v0.1-mvp`、`v0.9-demo`、`v1.0-final`。
+
+常用回退命令：
+
+```bash
+git log --oneline
+git switch --detach <commit-id>     # 临时查看旧版本
+git switch main                     # 返回主分支
+git revert <commit-id>              # 用新提交安全撤销某次提交
+git restore --source=<commit-id> -- <file>  # 恢复某个文件
+```
+

@@ -1,0 +1,29 @@
+# Codex/office conversion intermediates
+.codex_tmp/
+~$*.doc*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Generated application data
+build/
+dist/
+exports/
+logs/
+*.log
+
+# Large course reference files are not part of the application source repository.
+*.pdf
+

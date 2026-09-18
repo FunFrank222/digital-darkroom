@@ -1,0 +1,6 @@
+PySide6
+opencv-contrib-python
+numpy
+Pillow
+pytest
+
