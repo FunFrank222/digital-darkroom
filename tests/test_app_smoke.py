@@ -41,3 +41,35 @@ def test_undo_and_redo_update_the_document(tmp_path) -> None:
     window.close()
     app.processEvents()
 
+
+def test_color_and_text_panels_create_history_entries(tmp_path) -> None:
+    path = tmp_path / "panels.png"
+    success, encoded = cv2.imencode(
+        ".png", np.full((80, 120, 3), (40, 80, 160), dtype=np.uint8)
+    )
+    assert success
+    encoded.tofile(path)
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.open_image(path)
+
+    window.tool_buttons["颜色"].click()
+    window.color_panel.sliders["temperature"].setValue(30)
+    assert window._active_preview is not None
+    assert window._active_preview.kind == "color"
+    window.color_panel._apply()
+
+    window.tool_buttons["文字与水印"].click()
+    window.text_panel.text_input.setText("课程设计")
+    assert window._active_preview is not None
+    assert window._active_preview.kind == "text"
+    window.text_panel._apply()
+
+    assert [operation.kind for operation in window.document.operations] == ["color", "text"]
+    assert window.undo_stack.count() == 2
+
+    window.undo_stack.setClean()
+    window.close()
+    app.processEvents()
+

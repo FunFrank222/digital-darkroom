@@ -31,9 +31,16 @@ from PySide6.QtWidgets import (
 
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
 from photo_editor.operations.basic import EditOperation
-from photo_editor.ui.adjustment_panel import AdjustmentPanel, GeometryPanel
+from photo_editor.ui.adjustment_panel import (
+    AdjustmentPanel,
+    ColorPanel,
+    DetailPanel,
+    GeometryPanel,
+    TextPanel,
+)
 from photo_editor.ui.commands import AddOperationCommand
 from photo_editor.ui.crop_dialog import CropDialog
+from photo_editor.ui.histogram_widget import HistogramWidget
 from photo_editor.ui.image_view import ImageView
 
 
@@ -47,6 +54,7 @@ class MainWindow(QMainWindow):
         self.undo_stack = QUndoStack(self)
         self.settings = QSettings()
         self.tool_buttons: dict[str, QPushButton] = {}
+        self._active_preview: EditOperation | None = None
 
         self.setWindowTitle("数字暗房")
         self.resize(1360, 860)
@@ -144,6 +152,13 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.actual_size_action)
         toolbar.addAction(self.zoom_out_action)
         toolbar.addAction(self.zoom_in_action)
+        toolbar.addSeparator()
+        self.compare_button = QPushButton("按住看原图")
+        self.compare_button.setObjectName("compareButton")
+        self.compare_button.setEnabled(False)
+        self.compare_button.pressed.connect(self._show_source_image)
+        self.compare_button.released.connect(self._restore_current_preview)
+        toolbar.addWidget(self.compare_button)
         self.addToolBar(toolbar)
 
     def _create_tool_dock(self) -> None:
@@ -177,7 +192,13 @@ class MainWindow(QMainWindow):
             lambda: self._show_work_panel("adjust", "光线")
         )
         self.tool_buttons["颜色"].clicked.connect(
-            lambda: self._show_work_panel("adjust", "颜色")
+            lambda: self._show_work_panel("color", "颜色")
+        )
+        self.tool_buttons["细节"].clicked.connect(
+            lambda: self._show_work_panel("detail", "细节")
+        )
+        self.tool_buttons["文字与水印"].clicked.connect(
+            lambda: self._show_work_panel("text", "文字与水印")
         )
         layout.addStretch(1)
         dock.setWidget(panel)
@@ -189,7 +210,17 @@ class MainWindow(QMainWindow):
         self.work_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         self.work_dock.setMinimumWidth(270)
 
-        self.work_stack = QStackedWidget(self.work_dock)
+        work_container = QWidget(self.work_dock)
+        work_layout = QVBoxLayout(work_container)
+        work_layout.setContentsMargins(0, 0, 0, 0)
+        work_layout.setSpacing(0)
+        histogram_label = QLabel("  RGB HISTOGRAM")
+        histogram_label.setObjectName("eyebrow")
+        self.histogram = HistogramWidget()
+        work_layout.addWidget(histogram_label)
+        work_layout.addWidget(self.histogram)
+
+        self.work_stack = QStackedWidget(work_container)
         self.history_view = QUndoView(self.undo_stack)
         self.history_view.setObjectName("historyList")
         self.history_view.setEmptyLabel("原始图片")
@@ -199,17 +230,37 @@ class MainWindow(QMainWindow):
         self.adjustment_panel.apply_requested.connect(self._push_operation)
         self.adjustment_panel.cancel_requested.connect(lambda: self._show_preview(None))
 
+        self.color_panel = ColorPanel()
+        self.color_panel.preview_changed.connect(self._show_preview)
+        self.color_panel.apply_requested.connect(self._push_operation)
+        self.color_panel.cancel_requested.connect(lambda: self._show_preview(None))
+
+        self.detail_panel = DetailPanel()
+        self.detail_panel.preview_changed.connect(self._show_preview)
+        self.detail_panel.apply_requested.connect(self._push_operation)
+        self.detail_panel.cancel_requested.connect(lambda: self._show_preview(None))
+
+        self.text_panel = TextPanel()
+        self.text_panel.preview_changed.connect(self._show_preview)
+        self.text_panel.apply_requested.connect(self._push_operation)
+        self.text_panel.cancel_requested.connect(lambda: self._show_preview(None))
+
         self.geometry_panel = GeometryPanel()
         self.geometry_panel.rotate_requested.connect(self.rotate_image)
+        self.geometry_panel.angle_requested.connect(self.rotate_free)
         self.geometry_panel.crop_requested.connect(self.crop_image)
 
         self.panel_indexes = {
             "history": self.work_stack.addWidget(self.history_view),
             "adjust": self.work_stack.addWidget(self.adjustment_panel),
+            "color": self.work_stack.addWidget(self.color_panel),
+            "detail": self.work_stack.addWidget(self.detail_panel),
+            "text": self.work_stack.addWidget(self.text_panel),
             "geometry": self.work_stack.addWidget(self.geometry_panel),
         }
         self.work_stack.setCurrentIndex(self.panel_indexes["history"])
-        self.work_dock.setWidget(self.work_stack)
+        work_layout.addWidget(self.work_stack, 1)
+        self.work_dock.setWidget(work_container)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.work_dock)
 
     def _create_status_bar(self) -> None:
@@ -252,8 +303,10 @@ class MainWindow(QMainWindow):
 
         self.undo_stack.clear()
         self.undo_stack.setClean()
-        self.adjustment_panel.reset_values(emit=False)
+        self._reset_tool_panels()
+        self._active_preview = None
         self.image_view.set_image(pixels)
+        self.histogram.set_image(pixels)
         assert self.document.source_path is not None
         self.settings.setValue("files/lastDirectory", str(self.document.source_path.parent))
         self.file_status.setText(str(self.document.source_path))
@@ -300,7 +353,9 @@ class MainWindow(QMainWindow):
         self.document.close()
         self.undo_stack.clear()
         self.image_view.clear_image()
-        self.adjustment_panel.reset_values(emit=False)
+        self.histogram.clear()
+        self._reset_tool_panels()
+        self._active_preview = None
         self.work_stack.setCurrentIndex(self.panel_indexes["history"])
         self.file_status.setText("尚未打开图片")
         self.image_status.setText("— × —  |  —")
@@ -313,6 +368,13 @@ class MainWindow(QMainWindow):
             return
         label = "向左旋转 90°" if turns == 1 else "向右旋转 90°"
         self._push_operation(EditOperation("rotate", label, {"turns": turns}))
+
+    def rotate_free(self, angle: int) -> None:
+        if not self.document.is_open or not angle:
+            return
+        self._push_operation(
+            EditOperation("rotate", f"旋转 {angle:+d}°", {"angle": angle})
+        )
 
     def crop_image(self) -> None:
         if not self.document.is_open:
@@ -342,23 +404,48 @@ class MainWindow(QMainWindow):
     def _show_preview(self, operation: EditOperation | None) -> None:
         if not self.document.is_open:
             return
+        self._active_preview = operation
         pixels = self.document.render(preview=operation)
         self.image_view.set_image(pixels)
+        self.histogram.set_image(pixels)
         self._update_image_status(pixels, preview=operation is not None)
 
     def _on_pipeline_changed(self) -> None:
         pixels = self.document.render()
+        self._active_preview = None
         self.image_view.set_image(pixels)
+        self.histogram.set_image(pixels)
         self._update_image_status(pixels)
         self._update_window_title()
         self._sync_actions()
 
     def _show_work_panel(self, panel: str, selected_tool: str) -> None:
-        self.adjustment_panel.reset_values(emit=False)
+        self._reset_tool_panels()
         self._show_preview(None)
         self.work_stack.setCurrentIndex(self.panel_indexes[panel])
         for label, button in self.tool_buttons.items():
             button.setChecked(label == selected_tool)
+
+    def _reset_tool_panels(self) -> None:
+        for panel in (
+            self.adjustment_panel,
+            self.color_panel,
+            self.detail_panel,
+            self.text_panel,
+        ):
+            panel.reset_values(emit=False)
+
+    def _show_source_image(self) -> None:
+        if self.document.source_pixels is not None:
+            self.image_view.set_image(self.document.source_pixels)
+            self.histogram.set_image(self.document.source_pixels)
+            self._update_image_status(self.document.source_pixels, preview=True)
+            self.statusBar().showMessage("正在查看原图")
+
+    def _restore_current_preview(self) -> None:
+        if self.document.is_open:
+            self._show_preview(self._active_preview)
+            self.statusBar().clearMessage()
 
     def _update_image_status(self, pixels, preview: bool = False) -> None:
         height, width = pixels.shape[:2]
@@ -379,9 +466,10 @@ class MainWindow(QMainWindow):
         ):
             action.setEnabled(enabled)
         for label, button in self.tool_buttons.items():
-            implemented = label in {"构图", "光线", "颜色"}
+            implemented = label in {"构图", "光线", "颜色", "细节", "文字与水印"}
             button.setEnabled(enabled and implemented)
             button.setToolTip("" if implemented else "将在后续开发阶段启用")
+        self.compare_button.setEnabled(enabled)
 
     def _update_window_title(self) -> None:
         if not self.document.is_open or self.document.source_path is None:
@@ -420,7 +508,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "关于数字暗房",
-            "数字暗房 0.3\n\n数字信号与图像处理课程实践项目。",
+            "数字暗房 0.6\n\n数字信号与图像处理课程实践项目。",
         )
 
     def _restore_window_state(self) -> None:

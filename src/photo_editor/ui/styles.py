@@ -147,6 +147,38 @@ QPushButton#primaryButton:hover, QDialogButtonBox QPushButton:hover {
 QPushButton#secondaryButton {
     background: transparent;
 }
+QPushButton#compareButton {
+    background: #2a333a;
+    color: #d9e1e5;
+    padding: 6px 11px;
+    margin-left: 5px;
+}
+QPushButton#compareButton:pressed {
+    background: #d7a64a;
+    color: #18140d;
+}
+QLineEdit, QComboBox {
+    background: #11171c;
+    color: #e3e9ec;
+    border: 1px solid #3a4650;
+    border-radius: 4px;
+    padding: 7px 9px;
+    min-height: 20px;
+}
+QLineEdit:focus, QComboBox:focus {
+    border-color: #d7a64a;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+QComboBox QAbstractItemView {
+    background: #20282f;
+    color: #e3e9ec;
+    selection-background-color: #3a3326;
+    selection-color: #fff4dc;
+    border: 1px solid #3a4650;
+}
 QListWidget, QUndoView {
     background: #171d23;
     border: none;

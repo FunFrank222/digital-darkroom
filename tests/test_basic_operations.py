@@ -7,8 +7,11 @@ from photo_editor.core.image_document import ImageDocument
 from photo_editor.operations.basic import (
     EditOperation,
     apply_adjustments,
+    apply_color,
     apply_crop,
+    apply_detail,
     apply_operation,
+    apply_text,
 )
 
 
@@ -54,6 +57,13 @@ def test_rotate_and_crop_pipeline() -> None:
     assert cropped.shape == (2, 2, 3)
 
 
+def test_free_rotation_expands_canvas() -> None:
+    source = np.zeros((40, 80, 3), dtype=np.uint8)
+    result = apply_operation(source, EditOperation("rotate", "旋转", {"angle": 30}))
+    assert result.shape[0] > source.shape[0]
+    assert result.shape[1] > source.shape[1]
+
+
 def test_document_renders_operations_and_saves_unicode_path(tmp_path: Path) -> None:
     source_path = tmp_path / "原图.png"
     write_png(source_path, np.full((8, 12, 3), (10, 20, 30), dtype=np.uint8))
@@ -90,3 +100,55 @@ def test_rgba_document_can_export_to_jpeg(tmp_path: Path) -> None:
 
     saved = cv2.imdecode(np.fromfile(output_path, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     assert saved.shape == (4, 6, 3)
+
+
+def test_light_control_targets_midtones() -> None:
+    source = np.array([[[0, 0, 0], [128, 128, 128], [255, 255, 255]]], dtype=np.uint8)
+    result = apply_adjustments(source, light=50)
+    assert result[0, 0, 0] == 0
+    assert result[0, 1, 0] > 128
+    assert result[0, 2, 0] == 255
+
+
+def test_curve_uses_control_points_as_lut() -> None:
+    source = np.array([[[0, 128, 255]]], dtype=np.uint8)
+    result = apply_adjustments(source, curve_points=[[0, 255], [255, 0]])
+    assert result[0, 0].tolist() == [255, 127, 0]
+
+
+def test_temperature_changes_red_and_blue_in_opposite_directions() -> None:
+    source = np.full((3, 3, 3), 128, dtype=np.uint8)
+    warm = apply_color(source, temperature=50)
+    assert warm[0, 0, 0] > source[0, 0, 0]
+    assert warm[0, 0, 2] < source[0, 0, 2]
+
+
+def test_selective_hsl_changes_red_more_than_blue() -> None:
+    source = np.array([[[255, 0, 0], [0, 0, 255]]], dtype=np.uint8)
+    result = apply_color(source, hsl_channel="红", hsl_lightness=-50)
+    red_change = np.abs(result[0, 0].astype(int) - source[0, 0].astype(int)).sum()
+    blue_change = np.abs(result[0, 1].astype(int) - source[0, 1].astype(int)).sum()
+    assert red_change > blue_change
+
+
+def test_detail_smoothing_reduces_noise_variance() -> None:
+    rng = np.random.default_rng(7)
+    source = rng.integers(0, 256, size=(32, 32, 3), dtype=np.uint8)
+    result = apply_detail(source, smooth=80, smooth_mode="高斯")
+    assert result.var() < source.var()
+
+
+def test_histogram_equalization_preserves_color_shape() -> None:
+    ramp = np.linspace(80, 150, 64, dtype=np.uint8)
+    source = np.repeat(ramp[None, :, None], 32, axis=0)
+    source = np.repeat(source, 3, axis=2)
+    result = apply_detail(source, equalization="全局")
+    assert result.shape == source.shape
+    assert np.ptp(result[:, :, 0]) > np.ptp(source[:, :, 0])
+
+
+def test_text_overlay_changes_only_a_local_region() -> None:
+    source = np.zeros((120, 240, 3), dtype=np.uint8)
+    result = apply_text(source, text="测试", font_size=36, x_percent=50, y_percent=50)
+    changed = np.any(result != source, axis=2)
+    assert 0 < changed.sum() < source.shape[0] * source.shape[1] // 2

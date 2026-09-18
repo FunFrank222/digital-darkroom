@@ -30,6 +30,7 @@ class ImageDocument:
     source_pixels: np.ndarray | None = field(default=None, repr=False)
     operations: list[EditOperation] = field(default_factory=list, repr=False)
     export_path: Path | None = None
+    _render_cache: np.ndarray | None = field(default=None, init=False, repr=False)
 
     @property
     def is_open(self) -> bool:
@@ -74,6 +75,7 @@ class ImageDocument:
         self.source_pixels = np.ascontiguousarray(pixels)
         self.operations.clear()
         self.export_path = None
+        self._render_cache = None
         return self.source_pixels
 
     def close(self) -> None:
@@ -81,23 +83,30 @@ class ImageDocument:
         self.source_pixels = None
         self.operations.clear()
         self.export_path = None
+        self._render_cache = None
 
     def add_operation(self, operation: EditOperation) -> None:
         if not self.is_open:
             raise RuntimeError("没有已打开的图片。")
         self.operations.append(operation)
+        self._render_cache = None
 
     def remove_last_operation(self) -> EditOperation:
         if not self.operations:
             raise RuntimeError("没有可移除的图像操作。")
-        return self.operations.pop()
+        operation = self.operations.pop()
+        self._render_cache = None
+        return operation
 
     def render(self, preview: EditOperation | None = None) -> np.ndarray:
         if self.source_pixels is None:
             raise RuntimeError("没有已打开的图片。")
-        result = self.source_pixels
-        for operation in self.operations:
-            result = apply_operation(result, operation)
+        if self._render_cache is None:
+            result = self.source_pixels
+            for operation in self.operations:
+                result = apply_operation(result, operation)
+            self._render_cache = result.copy()
+        result = self._render_cache
         if preview is not None:
             result = apply_operation(result, preview)
         return result.copy()
