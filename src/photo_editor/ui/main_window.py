@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from time import perf_counter
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, QThreadPool, Qt
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -30,9 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
-from photo_editor.operations.basic import EditOperation
+from photo_editor.advanced.face import FaceDetector, draw_face_boxes
+from photo_editor.operations.basic import EditOperation, apply_operation
 from photo_editor.ui.adjustment_panel import (
     AdjustmentPanel,
+    AdvancedPanel,
     ColorPanel,
     DetailPanel,
     GeometryPanel,
@@ -42,6 +45,7 @@ from photo_editor.ui.commands import AddOperationCommand
 from photo_editor.ui.crop_dialog import CropDialog
 from photo_editor.ui.histogram_widget import HistogramWidget
 from photo_editor.ui.image_view import ImageView
+from photo_editor.ui.workers import ImageTask
 
 
 LOGGER = logging.getLogger(__name__)
@@ -55,6 +59,11 @@ class MainWindow(QMainWindow):
         self.settings = QSettings()
         self.tool_buttons: dict[str, QPushButton] = {}
         self._active_preview: EditOperation | None = None
+        self._detected_faces: list[list[int]] = []
+        self.thread_pool = QThreadPool.globalInstance()
+        self._task_token = 0
+        # Keep QRunnable and its signal object alive until the queued UI callback runs.
+        self._active_tasks: dict[int, ImageTask] = {}
 
         self.setWindowTitle("数字暗房")
         self.resize(1360, 860)
@@ -197,6 +206,9 @@ class MainWindow(QMainWindow):
         self.tool_buttons["细节"].clicked.connect(
             lambda: self._show_work_panel("detail", "细节")
         )
+        self.tool_buttons["高级"].clicked.connect(
+            lambda: self._show_work_panel("advanced", "高级")
+        )
         self.tool_buttons["文字与水印"].clicked.connect(
             lambda: self._show_work_panel("text", "文字与水印")
         )
@@ -245,6 +257,14 @@ class MainWindow(QMainWindow):
         self.text_panel.apply_requested.connect(self._push_operation)
         self.text_panel.cancel_requested.connect(lambda: self._show_preview(None))
 
+        self.advanced_panel = AdvancedPanel()
+        self.advanced_panel.preview_changed.connect(self._preview_advanced_operation)
+        self.advanced_panel.apply_requested.connect(self._push_operation)
+        self.advanced_panel.cancel_requested.connect(lambda: self._show_preview(None))
+        self.advanced_panel.detect_requested.connect(self.detect_faces)
+        self.advanced_panel.beauty_preview_requested.connect(self.preview_face_beauty)
+        self.advanced_panel.beauty_apply_requested.connect(self.apply_face_beauty)
+
         self.geometry_panel = GeometryPanel()
         self.geometry_panel.rotate_requested.connect(self.rotate_image)
         self.geometry_panel.angle_requested.connect(self.rotate_free)
@@ -256,6 +276,7 @@ class MainWindow(QMainWindow):
             "color": self.work_stack.addWidget(self.color_panel),
             "detail": self.work_stack.addWidget(self.detail_panel),
             "text": self.work_stack.addWidget(self.text_panel),
+            "advanced": self.work_stack.addWidget(self.advanced_panel),
             "geometry": self.work_stack.addWidget(self.geometry_panel),
         }
         self.work_stack.setCurrentIndex(self.panel_indexes["history"])
@@ -303,8 +324,11 @@ class MainWindow(QMainWindow):
 
         self.undo_stack.clear()
         self.undo_stack.setClean()
+        self._task_token += 1
+        self.work_stack.setEnabled(True)
         self._reset_tool_panels()
         self._active_preview = None
+        self._detected_faces = []
         self.image_view.set_image(pixels)
         self.histogram.set_image(pixels)
         assert self.document.source_path is not None
@@ -351,11 +375,14 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard_changes():
             return False
         self.document.close()
+        self._task_token += 1
+        self.work_stack.setEnabled(True)
         self.undo_stack.clear()
         self.image_view.clear_image()
         self.histogram.clear()
         self._reset_tool_panels()
         self._active_preview = None
+        self._detected_faces = []
         self.work_stack.setCurrentIndex(self.panel_indexes["history"])
         self.file_status.setText("尚未打开图片")
         self.image_status.setText("— × —  |  —")
@@ -395,6 +422,109 @@ class MainWindow(QMainWindow):
             )
         )
 
+    def detect_faces(self) -> None:
+        if not self.document.is_open:
+            return
+        pixels = self.document.render()
+        started = perf_counter()
+        self._start_image_task(
+            "正在检测人脸…",
+            lambda: FaceDetector().detect(pixels),
+            lambda boxes: self._finish_face_detection(boxes, started),
+        )
+
+    def _finish_face_detection(self, boxes: list[list[int]], started: float) -> None:
+        self._detected_faces = boxes
+        self.advanced_panel.set_face_count(len(boxes))
+        pixels = self.document.render()
+        elapsed_ms = (perf_counter() - started) * 1000
+        if boxes:
+            annotated = draw_face_boxes(pixels, boxes)
+            self.image_view.set_image(annotated)
+            self.histogram.set_image(pixels)
+            self.statusBar().showMessage(
+                f"检测到 {len(boxes)} 张人脸，用时 {elapsed_ms:.0f} ms；检测框不会导出"
+            )
+        else:
+            self._show_preview(None)
+            self.statusBar().showMessage(f"未检测到人脸，用时 {elapsed_ms:.0f} ms", 4000)
+
+    def preview_face_beauty(self, params: dict[str, int]) -> None:
+        operation = self._beauty_operation(params)
+        if operation is not None:
+            base = self.document.render()
+            self._start_image_task(
+                "正在预览人脸美颜…",
+                lambda: apply_operation(base, operation),
+                lambda result: self._display_async_preview(operation, result),
+            )
+
+    def apply_face_beauty(self, params: dict[str, int]) -> None:
+        operation = self._beauty_operation(params)
+        if operation is not None:
+            self._push_operation(operation)
+
+    def _beauty_operation(self, params: dict[str, int]) -> EditOperation | None:
+        if not self._detected_faces:
+            self.detect_faces()
+            self.statusBar().showMessage("请等待人脸检测完成后再次点击美颜", 4000)
+            return None
+        operation_params = {"boxes": [box.copy() for box in self._detected_faces], **params}
+        return EditOperation(
+            "beauty",
+            f"人脸美颜 {len(self._detected_faces)} 人",
+            operation_params,
+        )
+
+    def _preview_advanced_operation(self, operation: EditOperation) -> None:
+        if operation.kind != "dehaze":
+            self._show_preview(operation)
+            return
+        base = self.document.render()
+        self._start_image_task(
+            "正在计算去雾预览…",
+            lambda: apply_operation(base, operation),
+            lambda result: self._display_async_preview(operation, result),
+        )
+
+    def _display_async_preview(self, operation: EditOperation, pixels) -> None:
+        self._active_preview = operation
+        self.image_view.set_image(pixels)
+        self.histogram.set_image(pixels)
+        self._update_image_status(pixels, preview=True)
+
+    def _start_image_task(self, label: str, function, success_callback) -> None:
+        self._task_token += 1
+        token = self._task_token
+        self.work_stack.setEnabled(False)
+        self.statusBar().showMessage(label)
+        task = ImageTask(token, function)
+        task.signals.completed.connect(
+            lambda completed_token, result: self._complete_image_task(
+                completed_token, result, success_callback
+            )
+        )
+        task.signals.failed.connect(self._fail_image_task)
+        self._active_tasks[token] = task
+        self.thread_pool.start(task)
+
+    def _complete_image_task(self, token: int, result, success_callback) -> None:
+        self._active_tasks.pop(token, None)
+        if token != self._task_token:
+            return
+        self.work_stack.setEnabled(True)
+        self.statusBar().showMessage("处理完成", 2000)
+        success_callback(result)
+
+    def _fail_image_task(self, token: int, message: str) -> None:
+        self._active_tasks.pop(token, None)
+        if token != self._task_token:
+            return
+        self.work_stack.setEnabled(True)
+        LOGGER.warning("Background image task failed: %s", message)
+        self.advanced_panel.set_face_error(message)
+        QMessageBox.warning(self, "处理失败", message)
+
     def _push_operation(self, operation: EditOperation) -> None:
         self._show_preview(None)
         command = AddOperationCommand(self.document, operation, self._on_pipeline_changed)
@@ -413,6 +543,8 @@ class MainWindow(QMainWindow):
     def _on_pipeline_changed(self) -> None:
         pixels = self.document.render()
         self._active_preview = None
+        self._detected_faces = []
+        self.advanced_panel.set_face_count(0)
         self.image_view.set_image(pixels)
         self.histogram.set_image(pixels)
         self._update_image_status(pixels)
@@ -420,9 +552,13 @@ class MainWindow(QMainWindow):
         self._sync_actions()
 
     def _show_work_panel(self, panel: str, selected_tool: str) -> None:
+        self._task_token += 1
+        self.work_stack.setEnabled(True)
         self._reset_tool_panels()
         self._show_preview(None)
         self.work_stack.setCurrentIndex(self.panel_indexes[panel])
+        if panel == "advanced":
+            self.advanced_panel.set_face_count(len(self._detected_faces))
         for label, button in self.tool_buttons.items():
             button.setChecked(label == selected_tool)
 
@@ -432,6 +568,7 @@ class MainWindow(QMainWindow):
             self.color_panel,
             self.detail_panel,
             self.text_panel,
+            self.advanced_panel,
         ):
             panel.reset_values(emit=False)
 
@@ -466,7 +603,7 @@ class MainWindow(QMainWindow):
         ):
             action.setEnabled(enabled)
         for label, button in self.tool_buttons.items():
-            implemented = label in {"构图", "光线", "颜色", "细节", "文字与水印"}
+            implemented = label in {"构图", "光线", "颜色", "细节", "高级", "文字与水印"}
             button.setEnabled(enabled and implemented)
             button.setToolTip("" if implemented else "将在后续开发阶段启用")
         self.compare_button.setEnabled(enabled)
@@ -508,7 +645,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "关于数字暗房",
-            "数字暗房 0.6\n\n数字信号与图像处理课程实践项目。",
+            "数字暗房 0.8\n\n数字信号与图像处理课程实践项目。",
         )
 
     def _restore_window_state(self) -> None:

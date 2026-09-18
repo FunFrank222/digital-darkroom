@@ -27,6 +27,18 @@ def apply_operation(pixels: np.ndarray, operation: EditOperation) -> np.ndarray:
         return apply_detail(pixels, **operation.params)
     if operation.kind == "text":
         return apply_text(pixels, **operation.params)
+    if operation.kind == "dehaze":
+        from photo_editor.advanced.dehaze import dehaze
+
+        return dehaze(pixels, **operation.params)
+    if operation.kind == "watermark":
+        from photo_editor.advanced.watermark import add_watermark
+
+        return add_watermark(pixels, **operation.params)
+    if operation.kind == "beauty":
+        from photo_editor.advanced.face import beautify_faces
+
+        return beautify_faces(pixels, **operation.params)
     if operation.kind == "rotate":
         if "angle" in operation.params:
             return apply_free_rotation(pixels, float(operation.params["angle"]))

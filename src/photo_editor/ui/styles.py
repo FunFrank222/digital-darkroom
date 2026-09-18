@@ -179,6 +179,35 @@ QComboBox QAbstractItemView {
     selection-color: #fff4dc;
     border: 1px solid #3a4650;
 }
+QTabWidget::pane {
+    border: 1px solid #34404a;
+    border-radius: 4px;
+    background: #171d23;
+}
+QTabBar::tab {
+    background: #20282f;
+    color: #8f9ba4;
+    border: 1px solid #34404a;
+    border-bottom: none;
+    padding: 7px 12px;
+}
+QTabBar::tab:selected {
+    color: #fff4dc;
+    background: #3a3326;
+    border-color: #d7a64a;
+}
+QCheckBox {
+    color: #c6d0d6;
+    spacing: 8px;
+    padding: 5px 0;
+}
+QLabel#faceStatus {
+    color: #f0c36c;
+    background: #242c32;
+    border: 1px solid #3b4852;
+    border-radius: 4px;
+    padding: 9px;
+}
 QListWidget, QUndoView {
     background: #171d23;
     border: none;

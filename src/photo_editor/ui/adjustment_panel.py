@@ -6,12 +6,15 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QColorDialog,
+    QCheckBox,
     QComboBox,
+    QFileDialog,
     QGridLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSlider,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -443,6 +446,206 @@ class TextPanel(QWidget):
     def _cancel(self) -> None:
         self.reset_values(emit=False)
         self.cancel_requested.emit()
+
+
+class AdvancedPanel(QWidget):
+    preview_changed = Signal(object)
+    apply_requested = Signal(object)
+    cancel_requested = Signal()
+    detect_requested = Signal()
+    beauty_preview_requested = Signal(object)
+    beauty_apply_requested = Signal(object)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        title = QLabel("高级工具")
+        title.setObjectName("panelTitle")
+        layout.addWidget(title)
+
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("advancedTabs")
+        self.tabs.addTab(self._build_dehaze_tab(), "去雾")
+        self.tabs.addTab(self._build_watermark_tab(), "水印")
+        self.tabs.addTab(self._build_face_tab(), "人像")
+        layout.addWidget(self.tabs, 1)
+
+    def _build_dehaze_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 12, 4, 4)
+        hint = QLabel("暗通道先验恢复透射率；预览可能需要数秒。")
+        hint.setObjectName("panelHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        grid = QGridLayout()
+        self.dehaze_strength, self.dehaze_strength_value = _add_slider(
+            grid, 0, "去雾强度", 0, 100, 70, self._refresh_advanced_labels
+        )
+        self.dehaze_window, self.dehaze_window_value = _add_slider(
+            grid, 1, "暗通道窗口", 3, 31, 15, self._refresh_advanced_labels
+        )
+        self.dehaze_floor, self.dehaze_floor_value = _add_slider(
+            grid, 2, "最低透射率", 5, 50, 10, self._refresh_advanced_labels
+        )
+        layout.addLayout(grid)
+        layout.addStretch(1)
+        preview = QPushButton("预览去雾")
+        preview.clicked.connect(lambda: self.preview_changed.emit(self.dehaze_operation()))
+        apply_button = QPushButton("应用去雾")
+        apply_button.setObjectName("primaryButton")
+        apply_button.clicked.connect(lambda: self.apply_requested.emit(self.dehaze_operation()))
+        cancel = QPushButton("取消预览")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.cancel_requested)
+        layout.addWidget(preview)
+        layout.addWidget(apply_button)
+        layout.addWidget(cancel)
+        self._refresh_advanced_labels()
+        return page
+
+    def _build_watermark_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 12, 4, 4)
+        self.watermark_text = QLineEdit("数字暗房")
+        self.watermark_text.setPlaceholderText("水印文字；可改用 PNG 图片")
+        layout.addWidget(self.watermark_text)
+        self.watermark_image = QLineEdit()
+        self.watermark_image.setReadOnly(True)
+        self.watermark_image.setPlaceholderText("未选择水印图片")
+        choose_image = QPushButton("选择透明 PNG…")
+        choose_image.clicked.connect(self._choose_watermark_image)
+        layout.addWidget(self.watermark_image)
+        layout.addWidget(choose_image)
+
+        grid = QGridLayout()
+        self.watermark_opacity, self.watermark_opacity_value = _add_slider(
+            grid, 0, "不透明度", 5, 90, 28, self._refresh_advanced_labels
+        )
+        self.watermark_scale, self.watermark_scale_value = _add_slider(
+            grid, 1, "相对尺寸", 3, 45, 16, self._refresh_advanced_labels
+        )
+        layout.addLayout(grid)
+        self.watermark_position = QComboBox()
+        self.watermark_position.addItems(("左上", "中上", "右上", "左中", "中", "右中", "左下", "中下", "右下"))
+        self.watermark_position.setCurrentText("右下")
+        self.watermark_repeat = QCheckBox("重复平铺")
+        layout.addWidget(QLabel("水印位置"))
+        layout.addWidget(self.watermark_position)
+        layout.addWidget(self.watermark_repeat)
+        layout.addStretch(1)
+        preview = QPushButton("预览水印")
+        preview.clicked.connect(lambda: self.preview_changed.emit(self.watermark_operation()))
+        apply_button = QPushButton("应用水印")
+        apply_button.setObjectName("primaryButton")
+        apply_button.clicked.connect(lambda: self.apply_requested.emit(self.watermark_operation()))
+        cancel = QPushButton("取消预览")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.cancel_requested)
+        layout.addWidget(preview)
+        layout.addWidget(apply_button)
+        layout.addWidget(cancel)
+        return page
+
+    def _build_face_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(4, 12, 4, 4)
+        hint = QLabel("先检测人脸，再预览或应用美颜。处理蒙版限制在人脸框内。")
+        hint.setObjectName("panelHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.face_status = QLabel("尚未检测")
+        self.face_status.setObjectName("faceStatus")
+        layout.addWidget(self.face_status)
+        detect = QPushButton("检测人脸")
+        detect.clicked.connect(self.detect_requested)
+        layout.addWidget(detect)
+
+        grid = QGridLayout()
+        self.beauty_smooth, self.beauty_smooth_value = _add_slider(
+            grid, 0, "磨皮强度", 0, 100, 55, self._refresh_advanced_labels
+        )
+        self.beauty_brighten, self.beauty_brighten_value = _add_slider(
+            grid, 1, "面部提亮", -20, 30, 8, self._refresh_advanced_labels
+        )
+        layout.addLayout(grid)
+        layout.addStretch(1)
+        preview = QPushButton("预览人脸美颜")
+        preview.clicked.connect(lambda: self.beauty_preview_requested.emit(self.beauty_params()))
+        apply_button = QPushButton("应用人脸美颜")
+        apply_button.setObjectName("primaryButton")
+        apply_button.clicked.connect(lambda: self.beauty_apply_requested.emit(self.beauty_params()))
+        cancel = QPushButton("取消预览")
+        cancel.setObjectName("secondaryButton")
+        cancel.clicked.connect(self.cancel_requested)
+        layout.addWidget(preview)
+        layout.addWidget(apply_button)
+        layout.addWidget(cancel)
+        return page
+
+    def dehaze_operation(self) -> EditOperation:
+        window = self.dehaze_window.value() | 1
+        params = {
+            "strength": self.dehaze_strength.value(),
+            "window": window,
+            "min_transmission": self.dehaze_floor.value(),
+        }
+        return EditOperation("dehaze", f"去雾 {params['strength']}%", params)
+
+    def watermark_operation(self) -> EditOperation:
+        text = self.watermark_text.text().strip()
+        image_path = self.watermark_image.text().strip()
+        params = {
+            "text": text,
+            "image_path": image_path,
+            "opacity": self.watermark_opacity.value(),
+            "scale": self.watermark_scale.value(),
+            "position": self.watermark_position.currentText(),
+            "repeat": self.watermark_repeat.isChecked(),
+        }
+        kind = "图片" if image_path else "文字"
+        return EditOperation("watermark", f"{kind}水印 {params['opacity']}%", params)
+
+    def beauty_params(self) -> dict[str, int]:
+        return {
+            "smooth": self.beauty_smooth.value(),
+            "brighten": self.beauty_brighten.value(),
+        }
+
+    def set_face_count(self, count: int) -> None:
+        self.face_status.setText(f"检测到 {count} 张人脸" if count else "未检测到人脸")
+
+    def set_face_error(self, message: str) -> None:
+        self.face_status.setText(message)
+
+    def reset_values(self, emit: bool = True) -> None:
+        self.set_face_count(0)
+        if emit:
+            self.cancel_requested.emit()
+
+    def _choose_watermark_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择水印图片", "", "PNG 图片 (*.png);;所有图片 (*.png *.jpg *.jpeg *.webp)"
+        )
+        if path:
+            self.watermark_image.setText(path)
+            self.watermark_text.clear()
+
+    def _refresh_advanced_labels(self) -> None:
+        if hasattr(self, "dehaze_strength_value"):
+            self.dehaze_strength_value.setText(f"{self.dehaze_strength.value()}%")
+            self.dehaze_window_value.setText(str(self.dehaze_window.value() | 1))
+            self.dehaze_floor_value.setText(f"{self.dehaze_floor.value()}%")
+        if hasattr(self, "watermark_opacity_value"):
+            self.watermark_opacity_value.setText(f"{self.watermark_opacity.value()}%")
+            self.watermark_scale_value.setText(f"{self.watermark_scale.value()}%")
+        if hasattr(self, "beauty_smooth_value"):
+            self.beauty_smooth_value.setText(f"{self.beauty_smooth.value()}%")
+            self.beauty_brighten_value.setText(f"{self.beauty_brighten.value():+d}")
 
 
 class GeometryPanel(QWidget):

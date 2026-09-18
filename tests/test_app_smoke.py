@@ -1,6 +1,7 @@
 from PySide6.QtWidgets import QApplication
 import cv2
 import numpy as np
+from time import monotonic, sleep
 
 from photo_editor.operations.basic import EditOperation
 from photo_editor.ui.main_window import MainWindow
@@ -16,6 +17,16 @@ def test_main_window_starts_offscreen() -> None:
 
     window.close()
     app.processEvents()
+
+
+def wait_for_background_task(app: QApplication, window: MainWindow) -> None:
+    window.thread_pool.waitForDone(5000)
+    app.processEvents()
+    deadline = monotonic() + 5.0
+    while not window.work_stack.isEnabled() and monotonic() < deadline:
+        app.processEvents()
+        sleep(0.001)
+    assert window.work_stack.isEnabled()
 
 
 def test_undo_and_redo_update_the_document(tmp_path) -> None:
@@ -70,6 +81,28 @@ def test_color_and_text_panels_create_history_entries(tmp_path) -> None:
     assert window.undo_stack.count() == 2
 
     window.undo_stack.setClean()
+    window.close()
+    app.processEvents()
+
+
+def test_advanced_beauty_preview_runs_in_background(tmp_path) -> None:
+    path = tmp_path / "portrait-region.png"
+    rng = np.random.default_rng(22)
+    image = rng.integers(30, 210, size=(100, 120, 3), dtype=np.uint8)
+    success, encoded = cv2.imencode(".png", image)
+    assert success
+    encoded.tofile(path)
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.open_image(path)
+    window._detected_faces = [[30, 20, 50, 60]]
+    window.preview_face_beauty({"smooth": 60, "brighten": 8})
+    wait_for_background_task(app, window)
+
+    assert window._active_preview is not None
+    assert window._active_preview.kind == "beauty"
+
     window.close()
     app.processEvents()
 
