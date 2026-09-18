@@ -7,6 +7,9 @@
 - 阅读任务书与报告模板
 - 将硬性要求拆成开发功能、算法方案与验收项
 - 建立 Git 版本基线
+- 建立 PySide6 应用骨架、暗房主题和左右工作面板
+- 实现图片打开、拖放、缩放、平移、适应窗口和实际像素显示
+- 建立 Unicode 路径安全读图、统一异常处理和基础自动测试
 
 详细方案见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)。
 
@@ -47,3 +50,16 @@ git revert <commit-id>              # 用新提交安全撤销某次提交
 git restore --source=<commit-id> -- <file>  # 恢复某个文件
 ```
 
+## 本地运行
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe app.py
+```
+
+运行测试：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```

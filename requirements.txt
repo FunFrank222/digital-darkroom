@@ -1,6 +1,5 @@
-PySide6
+PySide6-Essentials
 opencv-contrib-python
 numpy
 Pillow
 pytest
-
