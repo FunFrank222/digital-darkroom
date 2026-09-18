@@ -26,4 +26,5 @@ logs/
 
 # Large course reference files are not part of the application source repository.
 *.pdf
-
+/期末课程考核.docx
+/实验报告模板 .docx
