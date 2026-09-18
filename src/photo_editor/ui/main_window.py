@@ -1,4 +1,4 @@
-"""Main application window and first-stage interactions."""
+"""Main application window and MVP editing interactions."""
 
 from __future__ import annotations
 
@@ -6,22 +6,34 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QKeySequence,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QLabel,
-    QListWidget,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
     QStatusBar,
     QToolBar,
+    QUndoView,
     QVBoxLayout,
     QWidget,
 )
 
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
+from photo_editor.operations.basic import EditOperation
+from photo_editor.ui.adjustment_panel import AdjustmentPanel, GeometryPanel
+from photo_editor.ui.commands import AddOperationCommand
+from photo_editor.ui.crop_dialog import CropDialog
 from photo_editor.ui.image_view import ImageView
 
 
@@ -32,7 +44,10 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.document = ImageDocument()
+        self.undo_stack = QUndoStack(self)
         self.settings = QSettings()
+        self.tool_buttons: dict[str, QPushButton] = {}
+
         self.setWindowTitle("数字暗房")
         self.resize(1360, 860)
         self.setMinimumSize(980, 640)
@@ -45,9 +60,10 @@ class MainWindow(QMainWindow):
         self._create_menu_bar()
         self._create_toolbar()
         self._create_tool_dock()
-        self._create_history_dock()
+        self._create_work_dock()
         self._create_status_bar()
         self._restore_window_state()
+        self.undo_stack.cleanChanged.connect(self._update_window_title)
         self._sync_actions()
 
     def _create_actions(self) -> None:
@@ -56,6 +72,10 @@ class MainWindow(QMainWindow):
         self.open_action.setStatusTip("打开一张待处理图片")
         self.open_action.triggered.connect(self.open_image_dialog)
 
+        self.save_as_action = QAction("另存为…", self)
+        self.save_as_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_as_action.triggered.connect(self.save_image_as)
+
         self.close_action = QAction("关闭图片", self)
         self.close_action.setShortcut(QKeySequence.StandardKey.Close)
         self.close_action.triggered.connect(self.close_image)
@@ -63,6 +83,11 @@ class MainWindow(QMainWindow):
         self.exit_action = QAction("退出", self)
         self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
         self.exit_action.triggered.connect(self.close)
+
+        self.undo_action = self.undo_stack.createUndoAction(self, "撤销")
+        self.undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        self.redo_action = self.undo_stack.createRedoAction(self, "重做")
+        self.redo_action.setShortcut(QKeySequence.StandardKey.Redo)
 
         self.fit_action = QAction("适应窗口", self)
         self.fit_action.setShortcut("Ctrl+0")
@@ -86,9 +111,14 @@ class MainWindow(QMainWindow):
     def _create_menu_bar(self) -> None:
         file_menu = self.menuBar().addMenu("文件")
         file_menu.addAction(self.open_action)
+        file_menu.addAction(self.save_as_action)
         file_menu.addAction(self.close_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
+
+        edit_menu = self.menuBar().addMenu("编辑")
+        edit_menu.addAction(self.undo_action)
+        edit_menu.addAction(self.redo_action)
 
         view_menu = self.menuBar().addMenu("视图")
         view_menu.addAction(self.fit_action)
@@ -105,6 +135,10 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         toolbar.addAction(self.open_action)
+        toolbar.addAction(self.save_as_action)
+        toolbar.addSeparator()
+        toolbar.addAction(self.undo_action)
+        toolbar.addAction(self.redo_action)
         toolbar.addSeparator()
         toolbar.addAction(self.fit_action)
         toolbar.addAction(self.actual_size_action)
@@ -130,25 +164,53 @@ class MainWindow(QMainWindow):
         for label in ("构图", "光线", "颜色", "细节", "高级", "文字与水印"):
             button = QPushButton(label)
             button.setObjectName("toolCategory")
+            button.setCheckable(True)
             button.setEnabled(False)
             button.setToolTip("将在后续开发阶段启用")
+            self.tool_buttons[label] = button
             layout.addWidget(button)
 
+        self.tool_buttons["构图"].clicked.connect(
+            lambda: self._show_work_panel("geometry", "构图")
+        )
+        self.tool_buttons["光线"].clicked.connect(
+            lambda: self._show_work_panel("adjust", "光线")
+        )
+        self.tool_buttons["颜色"].clicked.connect(
+            lambda: self._show_work_panel("adjust", "颜色")
+        )
         layout.addStretch(1)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
-    def _create_history_dock(self) -> None:
-        dock = QDockWidget("编辑历史", self)
-        dock.setObjectName("historyDock")
-        dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        dock.setMinimumWidth(230)
-        history = QListWidget(dock)
-        history.setObjectName("historyList")
-        history.addItem("打开图片后，操作记录会显示在这里")
-        history.item(0).setFlags(Qt.ItemFlag.NoItemFlags)
-        dock.setWidget(history)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    def _create_work_dock(self) -> None:
+        self.work_dock = QDockWidget("工作面板", self)
+        self.work_dock.setObjectName("historyDock")
+        self.work_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        self.work_dock.setMinimumWidth(270)
+
+        self.work_stack = QStackedWidget(self.work_dock)
+        self.history_view = QUndoView(self.undo_stack)
+        self.history_view.setObjectName("historyList")
+        self.history_view.setEmptyLabel("原始图片")
+
+        self.adjustment_panel = AdjustmentPanel()
+        self.adjustment_panel.preview_changed.connect(self._show_preview)
+        self.adjustment_panel.apply_requested.connect(self._push_operation)
+        self.adjustment_panel.cancel_requested.connect(lambda: self._show_preview(None))
+
+        self.geometry_panel = GeometryPanel()
+        self.geometry_panel.rotate_requested.connect(self.rotate_image)
+        self.geometry_panel.crop_requested.connect(self.crop_image)
+
+        self.panel_indexes = {
+            "history": self.work_stack.addWidget(self.history_view),
+            "adjust": self.work_stack.addWidget(self.adjustment_panel),
+            "geometry": self.work_stack.addWidget(self.geometry_panel),
+        }
+        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
+        self.work_dock.setWidget(self.work_stack)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.work_dock)
 
     def _create_status_bar(self) -> None:
         status = QStatusBar(self)
@@ -166,6 +228,8 @@ class MainWindow(QMainWindow):
         )
 
     def open_image_dialog(self) -> None:
+        if not self._confirm_discard_changes():
+            return
         start_dir = self.settings.value("files/lastDirectory", str(Path.home()))
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -174,9 +238,11 @@ class MainWindow(QMainWindow):
             "图片文件 (*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp);;所有文件 (*)",
         )
         if path:
-            self.open_image(path)
+            self.open_image(path, confirm=False)
 
-    def open_image(self, path: str | Path) -> bool:
+    def open_image(self, path: str | Path, confirm: bool = True) -> bool:
+        if confirm and not self._confirm_discard_changes():
+            return False
         try:
             pixels = self.document.open(path)
         except ImageLoadError as exc:
@@ -184,32 +250,127 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "无法打开图片", str(exc))
             return False
 
+        self.undo_stack.clear()
+        self.undo_stack.setClean()
+        self.adjustment_panel.reset_values(emit=False)
         self.image_view.set_image(pixels)
         assert self.document.source_path is not None
         self.settings.setValue("files/lastDirectory", str(self.document.source_path.parent))
-        self.setWindowTitle(f"{self.document.source_path.name} — 数字暗房")
         self.file_status.setText(str(self.document.source_path))
-        channel_text = {1: "灰度", 3: "RGB", 4: "RGBA"}.get(
-            self.document.channels, f"{self.document.channels} 通道"
-        )
-        self.image_status.setText(
-            f"{self.document.width} × {self.document.height}  |  {channel_text}"
-        )
+        self._update_image_status(pixels)
         self.statusBar().showMessage("图片已打开", 2500)
+        self._update_window_title()
         self._sync_actions()
         return True
 
-    def close_image(self) -> None:
+    def save_image_as(self) -> bool:
+        if not self.document.is_open:
+            return False
+        assert self.document.source_path is not None
+        initial = self.document.source_path.with_name(
+            f"{self.document.source_path.stem}-edited{self.document.source_path.suffix}"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "另存为",
+            str(initial),
+            "JPEG 图片 (*.jpg *.jpeg);;PNG 图片 (*.png);;BMP 图片 (*.bmp);;TIFF 图片 (*.tif *.tiff);;WEBP 图片 (*.webp)",
+        )
+        if not path:
+            return False
+        output = Path(path)
+        if not output.suffix:
+            output = output.with_suffix(".png")
+        try:
+            saved_path = self.document.save(output)
+        except (OSError, ValueError) as exc:
+            LOGGER.warning("Could not save image %s: %s", output, exc)
+            QMessageBox.warning(self, "无法保存图片", str(exc))
+            return False
+        self.undo_stack.setClean()
+        self.file_status.setText(f"已导出：{saved_path}")
+        self.statusBar().showMessage("图片保存完成", 3000)
+        return True
+
+    def close_image(self) -> bool:
+        if not self.document.is_open:
+            return True
+        if not self._confirm_discard_changes():
+            return False
         self.document.close()
+        self.undo_stack.clear()
         self.image_view.clear_image()
-        self.setWindowTitle("数字暗房")
+        self.adjustment_panel.reset_values(emit=False)
+        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
         self.file_status.setText("尚未打开图片")
         self.image_status.setText("— × —  |  —")
+        self._update_window_title()
         self._sync_actions()
+        return True
+
+    def rotate_image(self, turns: int) -> None:
+        if not self.document.is_open:
+            return
+        label = "向左旋转 90°" if turns == 1 else "向右旋转 90°"
+        self._push_operation(EditOperation("rotate", label, {"turns": turns}))
+
+    def crop_image(self) -> None:
+        if not self.document.is_open:
+            return
+        pixels = self.document.render()
+        dialog = CropDialog(pixels, self)
+        if dialog.exec() != CropDialog.DialogCode.Accepted:
+            return
+        x, y, width, height = dialog.selection()
+        if (x, y, width, height) == (0, 0, pixels.shape[1], pixels.shape[0]):
+            self.statusBar().showMessage("未选择裁剪区域，图片保持不变", 2500)
+            return
+        self._push_operation(
+            EditOperation(
+                "crop",
+                f"裁剪 {width} × {height}",
+                {"x": x, "y": y, "width": width, "height": height},
+            )
+        )
+
+    def _push_operation(self, operation: EditOperation) -> None:
+        self._show_preview(None)
+        command = AddOperationCommand(self.document, operation, self._on_pipeline_changed)
+        self.undo_stack.push(command)
+        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
+
+    def _show_preview(self, operation: EditOperation | None) -> None:
+        if not self.document.is_open:
+            return
+        pixels = self.document.render(preview=operation)
+        self.image_view.set_image(pixels)
+        self._update_image_status(pixels, preview=operation is not None)
+
+    def _on_pipeline_changed(self) -> None:
+        pixels = self.document.render()
+        self.image_view.set_image(pixels)
+        self._update_image_status(pixels)
+        self._update_window_title()
+        self._sync_actions()
+
+    def _show_work_panel(self, panel: str, selected_tool: str) -> None:
+        self.adjustment_panel.reset_values(emit=False)
+        self._show_preview(None)
+        self.work_stack.setCurrentIndex(self.panel_indexes[panel])
+        for label, button in self.tool_buttons.items():
+            button.setChecked(label == selected_tool)
+
+    def _update_image_status(self, pixels, preview: bool = False) -> None:
+        height, width = pixels.shape[:2]
+        channels = 1 if pixels.ndim == 2 else pixels.shape[2]
+        channel_text = {1: "灰度", 3: "RGB", 4: "RGBA"}.get(channels, f"{channels} 通道")
+        suffix = "  |  预览" if preview else ""
+        self.image_status.setText(f"{width} × {height}  |  {channel_text}{suffix}")
 
     def _sync_actions(self) -> None:
         enabled = self.document.is_open
         for action in (
+            self.save_as_action,
             self.close_action,
             self.fit_action,
             self.actual_size_action,
@@ -217,6 +378,33 @@ class MainWindow(QMainWindow):
             self.zoom_out_action,
         ):
             action.setEnabled(enabled)
+        for label, button in self.tool_buttons.items():
+            implemented = label in {"构图", "光线", "颜色"}
+            button.setEnabled(enabled and implemented)
+            button.setToolTip("" if implemented else "将在后续开发阶段启用")
+
+    def _update_window_title(self) -> None:
+        if not self.document.is_open or self.document.source_path is None:
+            self.setWindowTitle("数字暗房")
+            return
+        dirty = " *" if not self.undo_stack.isClean() else ""
+        self.setWindowTitle(f"{self.document.source_path.name}{dirty} — 数字暗房")
+
+    def _confirm_discard_changes(self) -> bool:
+        if not self.document.is_open or self.undo_stack.isClean():
+            return True
+        result = QMessageBox.question(
+            self,
+            "保存修改",
+            "当前图片有尚未导出的修改。",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if result == QMessageBox.StandardButton.Save:
+            return self.save_image_as()
+        return result == QMessageBox.StandardButton.Discard
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
         urls = event.mimeData().urls()
@@ -232,7 +420,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "关于数字暗房",
-            "数字暗房 0.1\n\n数字信号与图像处理课程实践项目。",
+            "数字暗房 0.3\n\n数字信号与图像处理课程实践项目。",
         )
 
     def _restore_window_state(self) -> None:
@@ -244,7 +432,9 @@ class MainWindow(QMainWindow):
             self.restoreState(state)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if not self._confirm_discard_changes():
+            event.ignore()
+            return
         self.settings.setValue("window/geometry", self.saveGeometry())
         self.settings.setValue("window/state", self.saveState())
-        super().closeEvent(event)
-
+        event.accept()

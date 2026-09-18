@@ -88,15 +88,78 @@ QPushButton#toolCategory:disabled {
     color: #6f7c85;
     background: #1c2329;
 }
-QListWidget {
+QPushButton#toolCategory:checked {
+    color: #fff4dc;
+    background: #3a3326;
+    border-color: #d7a64a;
+}
+QLabel#panelTitle {
+    color: #eef2f4;
+    font-size: 14pt;
+    font-weight: 600;
+    padding-bottom: 2px;
+}
+QLabel#panelHint {
+    color: #84919a;
+    line-height: 1.4;
+    padding-bottom: 8px;
+}
+QLabel#parameterValue {
+    color: #d7a64a;
+    font-family: "Cascadia Mono", "Consolas";
+}
+QSlider#adjustmentSlider::groove:horizontal {
+    height: 4px;
+    background: #303b44;
+    border-radius: 2px;
+}
+QSlider#adjustmentSlider::sub-page:horizontal {
+    background: #b98b3d;
+    border-radius: 2px;
+}
+QSlider#adjustmentSlider::handle:horizontal {
+    width: 14px;
+    margin: -6px 0;
+    background: #f0c36c;
+    border: 2px solid #6d5429;
+    border-radius: 7px;
+}
+QPushButton {
+    background: #252f37;
+    color: #d8e0e5;
+    border: 1px solid #3b4852;
+    border-radius: 5px;
+    padding: 9px 11px;
+}
+QPushButton:hover {
+    background: #303c45;
+    border-color: #55636d;
+}
+QPushButton#primaryButton, QDialogButtonBox QPushButton {
+    background: #d7a64a;
+    color: #18140d;
+    border-color: #e5ba66;
+    font-weight: 600;
+}
+QPushButton#primaryButton:hover, QDialogButtonBox QPushButton:hover {
+    background: #e3b85e;
+}
+QPushButton#secondaryButton {
+    background: transparent;
+}
+QListWidget, QUndoView {
     background: #171d23;
     border: none;
     outline: none;
     padding: 8px;
 }
-QListWidget::item {
+QListWidget::item, QUndoView::item {
     color: #75828b;
     padding: 9px 6px;
+}
+QUndoView::item:selected {
+    color: #fff4dc;
+    background: #3a3326;
 }
 QStatusBar {
     background: #1d252c;
@@ -111,15 +174,7 @@ QLabel#dataLabel {
     font-family: "Cascadia Mono", "Consolas";
     border-left: 1px solid #34404a;
 }
-QMessageBox QPushButton {
-    min-width: 80px;
-    background: #d7a64a;
-    color: #17130c;
-    border: none;
-    border-radius: 4px;
-    padding: 7px 12px;
-    font-weight: 600;
-}
+QMessageBox QPushButton { min-width: 80px; }
 QScrollBar:vertical, QScrollBar:horizontal {
     background: #11161b;
     border: none;
