@@ -20,6 +20,7 @@
 - 集成 OpenCV YuNet 人脸检测，并提供不导出的检测框预览
 - 实现羽化人脸蒙版美颜，框外像素保持不变
 - 去雾、人脸检测和美颜预览使用后台线程，并丢弃过期结果
+- 完成 39 项自动测试、定量实验、课程报告初稿和 Windows 可执行程序打包
 
 详细方案见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)。
 
@@ -73,6 +74,23 @@ python -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
 ```
+
+重新生成报告实验图与报告：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\generate_report_assets.py
+.\.venv\Scripts\python.exe scripts\build_report.py
+```
+
+构建 Windows 可执行程序：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+```
+
+构建结果位于 `dist\DigitalDarkroom\DigitalDarkroom.exe`。课程报告初稿位于
+`docs\数字暗房课程设计报告初稿.docx`；提交前请填写封面的班级、姓名和学号，
+并按每位成员的真实分工修改个人贡献说明。
 
 ## 当前可用操作
 

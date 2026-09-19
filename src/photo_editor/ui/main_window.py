@@ -645,7 +645,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "关于数字暗房",
-            "数字暗房 0.8\n\n数字信号与图像处理课程实践项目。",
+            "数字暗房 1.0\n\n数字信号与图像处理课程实践项目。",
         )
 
     def _restore_window_state(self) -> None:

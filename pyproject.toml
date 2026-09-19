@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "course-photo-editor"
-version = "0.8.0"
+version = "1.0.0"
 description = "数字信号与图像处理课程修图软件"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "PyInstaller", "python-docx"]
 
 [project.scripts]
 course-photo-editor = "photo_editor.app:main"

@@ -1,0 +1,75 @@
+{
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "python": "3.13.0",
+    "opencv": "5.0.0",
+    "numpy": "2.5.3",
+    "logical_cpu_count": 24
+  },
+  "denoise": {
+    "noise_sigma": 18,
+    "noisy_psnr_db": 23.06,
+    "gaussian_psnr_db": 32.373,
+    "bilateral_psnr_db": 33.401,
+    "noisy_global_ssim": 0.933,
+    "gaussian_global_ssim": 0.99153,
+    "bilateral_global_ssim": 0.99316
+  },
+  "dehaze": {
+    "synthetic_transmission": 0.52,
+    "strength": 72,
+    "window": 15,
+    "min_transmission": 12,
+    "hazy_entropy": 5.5777,
+    "restored_entropy": 6.4631,
+    "hazy_average_gradient": 2.6546,
+    "restored_average_gradient": 4.3241,
+    "hazy_contrast_std": 16.2478,
+    "restored_contrast_std": 39.2119,
+    "hazy_psnr_to_reference_db": 12.46,
+    "restored_psnr_to_reference_db": 13.945,
+    "mean_elapsed_ms": 53.84
+  },
+  "beauty": {
+    "face_box": [
+      208,
+      183,
+      146,
+      206
+    ],
+    "inside_mean_absolute_error": 13.42756,
+    "outside_mean_absolute_error": 0.0
+  },
+  "face_detection": {
+    "executed": true,
+    "source": "opencv-lena.jpg",
+    "detected_faces": 1,
+    "boxes": [
+      [
+        208,
+        183,
+        146,
+        206
+      ]
+    ],
+    "elapsed_ms": 86.47
+  },
+  "performance": [
+    {
+      "size": "1 MP",
+      "pixels": 1000000,
+      "tone_pipeline_ms": 89.75
+    },
+    {
+      "size": "4 MP",
+      "pixels": 4000000,
+      "tone_pipeline_ms": 349.89
+    },
+    {
+      "size": "12 MP",
+      "pixels": 12000000,
+      "tone_pipeline_ms": 1049.84
+    }
+  ],
+  "method_note": "所有数据均由本脚本在当前机器上生成；无参考去雾指标仅作辅助观察。"
+}
