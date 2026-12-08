@@ -56,6 +56,16 @@ QToolButton:pressed {
 QToolButton:disabled {
     color: #65717b;
 }
+QToolButton#parameterStep {
+    background: #20282f;
+    border-color: #3b4852;
+    padding: 2px 5px;
+    min-width: 17px;
+}
+QToolButton#parameterStep:hover, QToolButton#parameterStep:focus {
+    border-color: #d7a64a;
+    color: #fff4dc;
+}
 QDockWidget {
     color: #eef2f4;
     font-weight: 600;
@@ -104,9 +114,16 @@ QLabel#panelHint {
     line-height: 1.4;
     padding-bottom: 8px;
 }
-QLabel#parameterValue {
+QSpinBox#parameterInput, QDoubleSpinBox#parameterInput {
     color: #d7a64a;
     font-family: "Cascadia Mono", "Consolas";
+    background: #11171c;
+    border: 1px solid #3a4650;
+    border-radius: 4px;
+    padding: 3px 4px;
+}
+QSpinBox#parameterInput:focus, QDoubleSpinBox#parameterInput:focus {
+    border-color: #d7a64a;
 }
 QSlider#adjustmentSlider::groove:horizontal {
     height: 4px;
@@ -146,6 +163,11 @@ QPushButton#primaryButton:hover, QDialogButtonBox QPushButton:hover {
 }
 QPushButton#secondaryButton {
     background: transparent;
+}
+QPushButton#primaryButton:disabled, QPushButton#secondaryButton:disabled {
+    background: #20282f;
+    color: #65717b;
+    border-color: #303b44;
 }
 QPushButton#compareButton {
     background: #2a333a;

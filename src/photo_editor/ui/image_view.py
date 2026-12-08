@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsTextItem,
     QGraphicsView,
+    QPushButton,
 )
+
+from photo_editor.operations.basic import free_rotation_transform
+from photo_editor.ui.overlay_geometry import affine_to_qtransform
 
 
 def array_to_qimage(pixels: np.ndarray) -> QImage:
@@ -43,12 +47,17 @@ def array_to_qimage(pixels: np.ndarray) -> QImage:
 
 class ImageView(QGraphicsView):
     zoom_changed = Signal(int)
+    open_requested = Signal()
+    overlay_moved = Signal(float, float)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self._pixmap_item: QGraphicsPixmapItem | None = None
+        self._rotation_background: QGraphicsRectItem | None = None
+        self._overlay_outline: QGraphicsRectItem | None = None
+        self._drag_start: QPointF | None = None
         self._has_image = False
         self._fit_mode = True
 
@@ -63,6 +72,11 @@ class ImageView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._open_button = QPushButton("打开图片…", self.viewport())
+        self._open_button.setObjectName("primaryButton")
+        self._open_button.setFixedSize(140, 36)
+        self._open_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_button.clicked.connect(self.open_requested)
         self._show_empty_state()
 
     @property
@@ -82,34 +96,114 @@ class ImageView(QGraphicsView):
         title = QGraphicsTextItem("把照片带进暗房")
         title.setDefaultTextColor(QColor("#eef2f4"))
         title.setFont(QFont("Microsoft YaHei UI", 26, QFont.Weight.DemiBold))
-        title.setPos(465, 270)
+        title.setPos(600 - title.boundingRect().width() / 2, 235)
         self._scene.addItem(title)
 
-        hint = QGraphicsTextItem("点击“打开图片”，或将图片拖到窗口中")
+        hint = QGraphicsTextItem("拖入照片也可以")
         hint.setDefaultTextColor(QColor("#8d9aa5"))
         hint.setFont(QFont("Microsoft YaHei UI", 11))
-        hint.setPos(455, 330)
+        hint.setPos(600 - hint.boundingRect().width() / 2, 420)
         self._scene.addItem(hint)
 
         formats = QGraphicsTextItem("JPG  ·  PNG  ·  BMP  ·  TIFF  ·  WEBP")
         formats.setDefaultTextColor(QColor("#66737d"))
         formats.setFont(QFont("Cascadia Mono", 9))
-        formats.setPos(475, 390)
+        formats.setPos(600 - formats.boundingRect().width() / 2, 464)
         self._scene.addItem(formats)
         self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self._position_open_button()
+        self._open_button.show()
 
-    def set_image(self, pixels: np.ndarray) -> None:
+    def _position_open_button(self) -> None:
+        center = self.mapFromScene(QPointF(600, 350))
+        self._open_button.move(
+            center.x() - self._open_button.width() // 2,
+            center.y() - self._open_button.height() // 2,
+        )
+
+    def set_image(self, pixels: np.ndarray, *, reset_view: bool = False) -> None:
         image = array_to_qimage(pixels)
         pixmap = QPixmap.fromImage(image)
-        self._scene.clear()
-        self._pixmap_item = self._scene.addPixmap(pixmap)
-        self._scene.setSceneRect(self._pixmap_item.boundingRect())
+        previous_rect = self._scene.sceneRect()
+        if self._pixmap_item is None:
+            self._scene.clear()
+            self._pixmap_item = self._scene.addPixmap(pixmap)
+            self._pixmap_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+            self._rotation_background = self._scene.addRect(QRectF())
+            self._rotation_background.setPen(QPen(Qt.PenStyle.NoPen))
+            self._rotation_background.setBrush(QColor("black"))
+            self._rotation_background.setZValue(-1)
+            self._overlay_outline = self._scene.addRect(QRectF())
+            pen = QPen(QColor("#f0c36c"), 2, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            self._overlay_outline.setPen(pen)
+            self._overlay_outline.setZValue(2)
+        else:
+            self._pixmap_item.setPixmap(pixmap)
+            self._pixmap_item.setTransform(QTransform())
+        self._rotation_background.hide()
+        self._open_button.hide()
+        self.set_overlay_outline(None)
+        rect = self._pixmap_item.boundingRect()
+        self._scene.setSceneRect(rect)
         self._has_image = True
-        self._fit_mode = True
-        self.fit_image()
+        if reset_view or (self._fit_mode and previous_rect != rect):
+            self.fit_image()
+
+    def preview_rotation(self, angle: float) -> tuple[int, int]:
+        pixmap = self._pixmap_item.pixmap()
+        matrix, (width, height) = free_rotation_transform(pixmap.width(), pixmap.height(), angle)
+        self._pixmap_item.setTransform(affine_to_qtransform(matrix))
+        bounds = QRectF(0, 0, width, height)
+        self._rotation_background.setRect(bounds)
+        self._rotation_background.setVisible(not pixmap.hasAlphaChannel())
+        self._scene.setSceneRect(bounds)
+        if self._fit_mode:
+            self.fit_image()
+        return width, height
+
+    def set_overlay_outline(self, bounds: QRectF | None) -> None:
+        if self._overlay_outline is not None:
+            self._drag_start = None
+            self._overlay_outline.setPos(0, 0)
+            self._overlay_outline.setVisible(bounds is not None)
+            if bounds is not None:
+                self._overlay_outline.setRect(bounds)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._overlay_outline is not None:
+            point = self.mapToScene(event.position().toPoint())
+            if self._overlay_outline.isVisible() and self._overlay_outline.rect().contains(point):
+                self._drag_start = point
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_start is not None:
+            self._overlay_outline.setPos(self.mapToScene(event.position().toPoint()) - self._drag_start)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._drag_start is not None and event.button() == Qt.MouseButton.LeftButton:
+            offset = self.mapToScene(event.position().toPoint()) - self._drag_start
+            self._drag_start = None
+            self._overlay_outline.setPos(0, 0)
+            self.viewport().unsetCursor()
+            if not offset.isNull():
+                self.overlay_moved.emit(offset.x(), offset.y())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def clear_image(self) -> None:
         self._pixmap_item = None
+        self._rotation_background = None
+        self._overlay_outline = None
+        self._drag_start = None
         self._has_image = False
         self._fit_mode = True
         self.resetTransform()
@@ -120,15 +214,8 @@ class ImageView(QGraphicsView):
         if not self._has_image or self._pixmap_item is None:
             return
         self.resetTransform()
-        self.fitInView(self._pixmap_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._fit_mode = True
-        self._emit_zoom()
-
-    def actual_size(self) -> None:
-        if not self._has_image:
-            return
-        self.resetTransform()
-        self._fit_mode = False
         self._emit_zoom()
 
     def zoom_by(self, factor: float) -> None:
@@ -154,6 +241,8 @@ class ImageView(QGraphicsView):
             self.fit_image()
         elif not self._has_image:
             self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            if hasattr(self, "_open_button"):
+                self._position_open_button()
 
     def _emit_zoom(self) -> None:
         self.zoom_changed.emit(round(self.transform().m11() * 100))

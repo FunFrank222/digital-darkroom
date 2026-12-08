@@ -276,6 +276,28 @@ def _load_text_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+def text_position(width: int, height: int, x_percent: float, y_percent: float) -> tuple[float, float]:
+    return (
+        width * float(np.clip(x_percent, 0, 100)) / 100,
+        height * float(np.clip(y_percent, 0, 100)) / 100,
+    )
+
+
+def text_bounds(
+    width: int, height: int, text: str, font_size: int, stroke_width: int,
+    x_percent: float, y_percent: float,
+) -> tuple[float, float, float, float]:
+    draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+    return draw.textbbox(
+        text_position(width, height, x_percent, y_percent),
+        text,
+        font=_load_text_font(int(np.clip(font_size, 8, 300))),
+        anchor="mm",
+        align="center",
+        stroke_width=int(np.clip(stroke_width, 0, 12)),
+    )
+
+
 def apply_text(
     pixels: np.ndarray,
     text: str,
@@ -299,12 +321,10 @@ def apply_text(
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     font = _load_text_font(int(np.clip(font_size, 8, 300)))
-    x = base.width * float(np.clip(x_percent, 0, 100)) / 100.0
-    y = base.height * float(np.clip(y_percent, 0, 100)) / 100.0
     rgb = tuple(int(np.clip(value, 0, 255)) for value in color[:3])
     alpha_value = round(255 * float(np.clip(opacity, 0, 100)) / 100.0)
     draw.text(
-        (x, y),
+        text_position(base.width, base.height, x_percent, y_percent),
         text,
         font=font,
         fill=(*rgb, alpha_value),
@@ -328,17 +348,23 @@ def apply_crop(
     height: int,
 ) -> np.ndarray:
     image_height, image_width = pixels.shape[:2]
+    left, top, right, bottom = crop_bounds(image_width, image_height, x, y, width, height)
+    return np.ascontiguousarray(pixels[top:bottom, left:right])
+
+
+def crop_bounds(
+    image_width: int, image_height: int, x: int, y: int, width: int, height: int
+) -> tuple[int, int, int, int]:
     left = int(np.clip(x, 0, image_width - 1))
     top = int(np.clip(y, 0, image_height - 1))
     right = int(np.clip(left + width, left + 1, image_width))
     bottom = int(np.clip(top + height, top + 1, image_height))
-    return np.ascontiguousarray(pixels[top:bottom, left:right])
+    return left, top, right, bottom
 
 
-def apply_free_rotation(pixels: np.ndarray, angle: float) -> np.ndarray:
-    if abs(angle) < 1e-9:
-        return pixels.copy()
-    height, width = pixels.shape[:2]
+def free_rotation_transform(
+    width: int, height: int, angle: float
+) -> tuple[np.ndarray, tuple[int, int]]:
     center = (width / 2.0, height / 2.0)
     matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
     cosine = abs(matrix[0, 0])
@@ -347,11 +373,21 @@ def apply_free_rotation(pixels: np.ndarray, angle: float) -> np.ndarray:
     output_height = int(np.ceil(height * cosine + width * sine))
     matrix[0, 2] += output_width / 2.0 - center[0]
     matrix[1, 2] += output_height / 2.0 - center[1]
+    return matrix, (output_width, output_height)
+
+
+def apply_free_rotation(pixels: np.ndarray, angle: float) -> np.ndarray:
+    """Rotate into an expanded canvas with black or transparent padding."""
+    if abs(angle) < 1e-9:
+        return pixels.copy()
+    height, width = pixels.shape[:2]
+    matrix, output_size = free_rotation_transform(width, height, angle)
     return cv2.warpAffine(
         pixels,
         matrix,
-        (output_width, output_height),
+        output_size,
         flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_REFLECT_101,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
     )
 

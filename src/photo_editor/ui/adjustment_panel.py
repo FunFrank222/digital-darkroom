@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from math import floor
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractSlider,
     QColorDialog,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSlider,
+    QSpinBox,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -30,22 +37,74 @@ def _add_slider(
     minimum: int,
     maximum: int,
     value: int,
-    changed_callback,
-) -> tuple[QSlider, QLabel]:
+    changed_callback=None,
+    *,
+    suffix: str = "",
+    decimals: int = 0,
+    scale: int = 1,
+    offset: int = 0,
+) -> QSlider:
     label = QLabel(label_text)
     slider = QSlider(Qt.Orientation.Horizontal)
     slider.setRange(minimum, maximum)
     slider.setValue(value)
     slider.setObjectName("adjustmentSlider")
-    slider.valueChanged.connect(changed_callback)
-    value_label = QLabel(f"{value:+d}")
-    value_label.setObjectName("parameterValue")
-    value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    value_label.setMinimumWidth(48)
+    if decimals:
+        editor = QDoubleSpinBox()
+        editor.setDecimals(decimals)
+        divisor = 10 ** decimals
+        editor.setRange(minimum * scale / divisor, maximum * scale / divisor)
+        editor.setSingleStep(scale / divisor)
+    else:
+        editor = QSpinBox()
+        divisor = 1
+        editor.setRange(minimum * scale + offset, maximum * scale + offset)
+        editor.setSingleStep(scale)
+    editor.setSuffix(suffix)
+    editor.setButtonSymbols(editor.ButtonSymbols.NoButtons)
+    editor.setKeyboardTracking(False)
+    editor.setAccessibleName(label_text)
+    editor.setObjectName("parameterInput")
+    editor.setAlignment(Qt.AlignmentFlag.AlignRight)
+    editor.setFixedWidth(69)
+    label.setBuddy(editor)
+
+    def update_editor(raw: int) -> None:
+        displayed = (raw * scale + offset) / divisor if decimals else raw * scale + offset
+        with QSignalBlocker(editor):
+            editor.setValue(displayed)
+
+    def update_slider(displayed: int | float) -> None:
+        raw = floor((displayed * divisor - offset) / scale + 0.5)
+        slider.setValue(raw)
+        update_editor(slider.value())
+
+    slider.valueChanged.connect(update_editor)
+    if changed_callback is not None:
+        slider.valueChanged.connect(changed_callback)
+    editor.valueChanged.connect(update_slider)
+    update_editor(value)
+
+    def step_button(symbol: str, title: str, action: QAbstractSlider.SliderAction) -> QToolButton:
+        button = QToolButton()
+        button.setText(symbol)
+        button.setFixedWidth(26)
+        button.setToolTip(title)
+        button.setAccessibleName(title)
+        button.setObjectName("parameterStep")
+        button.setAutoRepeat(True)
+        button.clicked.connect(lambda: slider.triggerAction(action))
+        return button
+
+    controls = QHBoxLayout()
+    controls.setSpacing(4)
+    controls.addWidget(step_button("−", f"减小{label_text}", QAbstractSlider.SliderAction.SliderSingleStepSub))
+    controls.addWidget(slider, 1)
+    controls.addWidget(step_button("+", f"增大{label_text}", QAbstractSlider.SliderAction.SliderSingleStepAdd))
     grid.addWidget(label, row * 2, 0, 1, 2)
-    grid.addWidget(slider, row * 2 + 1, 0)
-    grid.addWidget(value_label, row * 2 + 1, 1)
-    return slider, value_label
+    grid.addLayout(controls, row * 2 + 1, 0)
+    grid.addWidget(editor, row * 2 + 1, 1)
+    return slider
 
 
 def _add_action_buttons(layout: QVBoxLayout, apply_callback, cancel_callback) -> None:
@@ -76,7 +135,6 @@ class AdjustmentPanel(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.sliders: dict[str, QSlider] = {}
-        self.value_labels: dict[str, QLabel] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
@@ -84,37 +142,36 @@ class AdjustmentPanel(QWidget):
         title = QLabel("光线与曲线")
         title.setObjectName("panelTitle")
         layout.addWidget(title)
-        hint = QLabel("曲线中单击增加控制点，拖动调整，双击删除中间点。")
-        hint.setObjectName("panelHint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
         for row, (key, label, minimum, maximum) in enumerate(self.CONTROL_SPECS):
-            slider, value_label = _add_slider(
-                grid, row, label, minimum, maximum, 0, self._emit_preview
+            self.sliders[key] = _add_slider(
+                grid, row, label, minimum, maximum, 0, self._emit_preview,
+                decimals=1 if key == "exposure" else 0,
+                suffix=" EV" if key == "exposure" else "",
             )
-            self.sliders[key] = slider
-            self.value_labels[key] = value_label
         layout.addLayout(grid)
 
+        hint = QLabel("单击添加曲线控制点，拖动调整，双击删除中间点。")
+        hint.setObjectName("panelHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.curve_editor = CurveEditor()
+        self.curve_editor.setAccessibleName("光线曲线")
         self.curve_editor.points_changed.connect(self._emit_preview)
         layout.addWidget(self.curve_editor)
 
         reset = QPushButton("全部归零")
         reset.setObjectName("secondaryButton")
-        reset.clicked.connect(self.reset_values)
+        reset.clicked.connect(lambda: self.reset_values())
         layout.addWidget(reset)
         layout.addStretch(1)
         _add_action_buttons(layout, self._apply, self._cancel)
-        self._refresh_labels()
 
     def current_operation(self) -> EditOperation:
         values = {key: slider.value() for key, slider in self.sliders.items()}
-        values["curve_points"] = self.curve_editor.points()
         labels = {"brightness": "亮度", "exposure": "曝光", "contrast": "对比度", "light": "光感"}
         parts = []
         for key in ("brightness", "exposure", "contrast", "light"):
@@ -122,33 +179,30 @@ class AdjustmentPanel(QWidget):
             if value:
                 display = f"{value / 10:+.1f} EV" if key == "exposure" else f"{value:+d}"
                 parts.append(f"{labels[key]} {display}")
-        if values["curve_points"] != [[0, 0], [255, 255]]:
+        points = self.curve_editor.points()
+        if points != [[0, 0], [255, 255]]:
             parts.append("曲线")
+            return EditOperation("adjust", "光线 " + "，".join(parts), {**values, "curve_points": points})
         return EditOperation("adjust", "光线 " + "，".join(parts), values)
 
     def _is_identity(self, operation: EditOperation) -> bool:
-        return all(operation.params[key] == 0 for key in self.sliders) and operation.params[
-            "curve_points"
-        ] == [[0, 0], [255, 255]]
+        return not any(operation.params.values())
 
     def reset_values(self, emit: bool = True) -> None:
-        for slider in self.sliders.values():
-            slider.blockSignals(True)
-            slider.setValue(0)
-            slider.blockSignals(False)
-        self.curve_editor.reset_curve(emit=False)
-        self._refresh_labels()
+        self.load_values({})
         if emit:
             self.preview_changed.emit(None)
 
-    def _refresh_labels(self) -> None:
-        for key, slider in self.sliders.items():
-            value = slider.value()
-            text = f"{value / 10:+.1f}" if key == "exposure" else f"{value:+d}"
-            self.value_labels[key].setText(text)
+    def load_values(self, params: dict) -> None:
+        with QSignalBlocker(self):
+            for key, slider in self.sliders.items():
+                slider.setValue(params.get(key, 0))
+            if "curve_points" in params:
+                self.curve_editor.set_points(params["curve_points"])
+            else:
+                self.curve_editor.reset_curve(emit=False)
 
     def _emit_preview(self) -> None:
-        self._refresh_labels()
         operation = self.current_operation()
         self.preview_changed.emit(None if self._is_identity(operation) else operation)
 
@@ -171,7 +225,6 @@ class ColorPanel(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.sliders: dict[str, QSlider] = {}
-        self.value_labels: dict[str, QLabel] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(9)
@@ -187,9 +240,7 @@ class ColorPanel(QWidget):
             ("tint", "色调  绿 ↔ 洋红"),
         )
         for row, (key, label) in enumerate(specs):
-            slider, value_label = _add_slider(grid, row, label, -100, 100, 0, self._emit_preview)
-            self.sliders[key] = slider
-            self.value_labels[key] = value_label
+            self.sliders[key] = _add_slider(grid, row, label, -100, 100, 0, self._emit_preview)
         layout.addLayout(grid)
 
         channel_label = QLabel("HSL 目标颜色")
@@ -203,18 +254,15 @@ class ColorPanel(QWidget):
         for row, (key, label) in enumerate(
             (("hsl_hue", "色相"), ("hsl_saturation", "HSL 饱和度"), ("hsl_lightness", "HSL 明度"))
         ):
-            slider, value_label = _add_slider(hsl_grid, row, label, -100, 100, 0, self._emit_preview)
-            self.sliders[key] = slider
-            self.value_labels[key] = value_label
+            self.sliders[key] = _add_slider(hsl_grid, row, label, -100, 100, 0, self._emit_preview)
         layout.addLayout(hsl_grid)
         layout.addStretch(1)
 
         reset = QPushButton("全部归零")
         reset.setObjectName("secondaryButton")
-        reset.clicked.connect(self.reset_values)
+        reset.clicked.connect(lambda: self.reset_values())
         layout.addWidget(reset)
         _add_action_buttons(layout, self._apply, self._cancel)
-        self._refresh_labels()
 
     def current_operation(self) -> EditOperation:
         values = {key: slider.value() for key, slider in self.sliders.items()}
@@ -226,23 +274,17 @@ class ColorPanel(QWidget):
         return EditOperation("color", label, values)
 
     def reset_values(self, emit: bool = True) -> None:
-        for slider in self.sliders.values():
-            slider.blockSignals(True)
-            slider.setValue(0)
-            slider.blockSignals(False)
-        self.channel_combo.blockSignals(True)
-        self.channel_combo.setCurrentText("全部")
-        self.channel_combo.blockSignals(False)
-        self._refresh_labels()
+        self.load_values({})
         if emit:
             self.preview_changed.emit(None)
 
-    def _refresh_labels(self) -> None:
-        for key, slider in self.sliders.items():
-            self.value_labels[key].setText(f"{slider.value():+d}")
+    def load_values(self, params: dict) -> None:
+        with QSignalBlocker(self):
+            for key, slider in self.sliders.items():
+                slider.setValue(params.get(key, 0))
+            self.channel_combo.setCurrentText(params.get("hsl_channel", "全部"))
 
     def _emit_preview(self) -> None:
-        self._refresh_labels()
         operation = self.current_operation()
         active = any(value for key, value in operation.params.items() if key != "hsl_channel")
         self.preview_changed.emit(operation if active else None)
@@ -273,9 +315,9 @@ class DetailPanel(QWidget):
         layout.addWidget(title)
 
         grid = QGridLayout()
-        self.sharpen, self.sharpen_value = _add_slider(grid, 0, "锐化强度", 0, 100, 0, self._emit_preview)
-        self.radius, self.radius_value = _add_slider(grid, 1, "锐化半径 ×0.1", 1, 30, 10, self._emit_preview)
-        self.smooth, self.smooth_value = _add_slider(grid, 2, "平滑强度", 0, 100, 0, self._emit_preview)
+        self.sharpen = _add_slider(grid, 0, "锐化强度", 0, 100, 0, self._emit_preview)
+        self.radius = _add_slider(grid, 1, "锐化半径", 1, 30, 10, self._emit_preview, decimals=1)
+        self.smooth = _add_slider(grid, 2, "平滑强度", 0, 100, 0, self._emit_preview)
         layout.addLayout(grid)
 
         layout.addWidget(QLabel("平滑方法"))
@@ -293,10 +335,9 @@ class DetailPanel(QWidget):
 
         reset = QPushButton("全部归零")
         reset.setObjectName("secondaryButton")
-        reset.clicked.connect(self.reset_values)
+        reset.clicked.connect(lambda: self.reset_values())
         layout.addWidget(reset)
         _add_action_buttons(layout, self._apply, self._cancel)
-        self._refresh_labels()
 
     def current_operation(self) -> EditOperation:
         params = {
@@ -319,27 +360,19 @@ class DetailPanel(QWidget):
         return not self.sharpen.value() and not self.smooth.value() and self.equalization.currentText() == "无"
 
     def reset_values(self, emit: bool = True) -> None:
-        for control, value in ((self.sharpen, 0), (self.radius, 10), (self.smooth, 0)):
-            control.blockSignals(True)
-            control.setValue(value)
-            control.blockSignals(False)
-        self.smooth_mode.blockSignals(True)
-        self.equalization.blockSignals(True)
-        self.smooth_mode.setCurrentText("双边")
-        self.equalization.setCurrentText("无")
-        self.smooth_mode.blockSignals(False)
-        self.equalization.blockSignals(False)
-        self._refresh_labels()
+        self.load_values({})
         if emit:
             self.preview_changed.emit(None)
 
-    def _refresh_labels(self) -> None:
-        self.sharpen_value.setText(f"{self.sharpen.value():+d}")
-        self.radius_value.setText(f"{self.radius.value() / 10:.1f}")
-        self.smooth_value.setText(f"{self.smooth.value():+d}")
+    def load_values(self, params: dict) -> None:
+        with QSignalBlocker(self):
+            self.sharpen.setValue(params.get("sharpen", 0))
+            self.radius.setValue(params.get("sharpen_radius", 10))
+            self.smooth.setValue(params.get("smooth", 0))
+            self.smooth_mode.setCurrentText(params.get("smooth_mode", "双边"))
+            self.equalization.setCurrentText(params.get("equalization", "无"))
 
     def _emit_preview(self) -> None:
-        self._refresh_labels()
         self.preview_changed.emit(None if self._is_identity() else self.current_operation())
 
     def _apply(self) -> None:
@@ -356,6 +389,7 @@ class TextPanel(QWidget):
     preview_changed = Signal(object)
     apply_requested = Signal(object)
     cancel_requested = Signal()
+    selection_changed = Signal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -363,20 +397,31 @@ class TextPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
-        title = QLabel("添加文字")
+        title = QLabel("文字编辑")
         title.setObjectName("panelTitle")
         layout.addWidget(title)
+        self.text_entries = QComboBox()
+        self.text_entries.setAccessibleName("选择要编辑的文字")
+        self.text_entries.addItem("添加新文字")
+        self.text_entries.currentIndexChanged.connect(
+            lambda _: self.selection_changed.emit(self.selected_index)
+        )
+        layout.addWidget(self.text_entries)
+        hint = QLabel("选择已添加的文字进行修改，或拖动画布上的文字框。")
+        hint.setObjectName("panelHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.text_input = QLineEdit()
         self.text_input.setPlaceholderText("输入中文或英文文字")
         self.text_input.textChanged.connect(self._emit_preview)
         layout.addWidget(self.text_input)
 
         grid = QGridLayout()
-        self.font_size, self.font_size_value = _add_slider(grid, 0, "字号", 8, 200, 48, self._emit_preview)
-        self.opacity, self.opacity_value = _add_slider(grid, 1, "不透明度", 0, 100, 100, self._emit_preview)
-        self.stroke, self.stroke_value = _add_slider(grid, 2, "描边", 0, 8, 0, self._emit_preview)
-        self.x_position, self.x_value = _add_slider(grid, 3, "水平位置", 0, 100, 50, self._emit_preview)
-        self.y_position, self.y_value = _add_slider(grid, 4, "垂直位置", 0, 100, 50, self._emit_preview)
+        self.font_size = _add_slider(grid, 0, "字号", 8, 200, 48, self._emit_preview)
+        self.opacity = _add_slider(grid, 1, "不透明度", 0, 100, 100, self._emit_preview, suffix="%")
+        self.stroke = _add_slider(grid, 2, "描边", 0, 8, 0, self._emit_preview)
+        self.x_position = _add_slider(grid, 3, "水平位置", 0, 100, 50, self._emit_preview, suffix="%")
+        self.y_position = _add_slider(grid, 4, "垂直位置", 0, 100, 50, self._emit_preview, suffix="%")
         layout.addLayout(grid)
 
         self.color_button = QPushButton("文字颜色  #FFFFFF")
@@ -384,7 +429,6 @@ class TextPanel(QWidget):
         layout.addWidget(self.color_button)
         layout.addStretch(1)
         _add_action_buttons(layout, self._apply, self._cancel)
-        self._refresh_labels()
 
     def current_operation(self) -> EditOperation:
         text = self.text_input.text().strip()
@@ -400,30 +444,44 @@ class TextPanel(QWidget):
         short_text = text if len(text) <= 12 else text[:12] + "…"
         return EditOperation("text", f"文字 “{short_text}”", params)
 
+    @property
+    def selected_index(self) -> int | None:
+        return self.text_entries.currentData()
+
+    def set_text_entries(self, operations: list[EditOperation]) -> None:
+        with QSignalBlocker(self.text_entries):
+            self.text_entries.clear()
+            self.text_entries.addItem("添加新文字")
+            for index, operation in enumerate(operations):
+                if operation.kind == "text":
+                    self.text_entries.addItem(f"{index + 1}. {operation.label}", index)
+
+    def set_position(self, x_percent: float, y_percent: float) -> None:
+        with QSignalBlocker(self):
+            self.x_position.setValue(round(x_percent))
+            self.y_position.setValue(round(y_percent))
+        self._emit_preview()
+
     def reset_values(self, emit: bool = True) -> None:
-        self.text_input.blockSignals(True)
-        self.text_input.clear()
-        self.text_input.blockSignals(False)
-        for control, value in (
-            (self.font_size, 48),
-            (self.opacity, 100),
-            (self.stroke, 0),
-            (self.x_position, 50),
-            (self.y_position, 50),
-        ):
-            control.blockSignals(True)
-            control.setValue(value)
-            control.blockSignals(False)
-        self._refresh_labels()
+        with QSignalBlocker(self.text_entries):
+            self.text_entries.setCurrentIndex(0)
+        self.load_values({})
         if emit:
             self.preview_changed.emit(None)
 
-    def _refresh_labels(self) -> None:
-        self.font_size_value.setText(str(self.font_size.value()))
-        self.opacity_value.setText(f"{self.opacity.value()}%")
-        self.stroke_value.setText(str(self.stroke.value()))
-        self.x_value.setText(f"{self.x_position.value()}%")
-        self.y_value.setText(f"{self.y_position.value()}%")
+    def load_values(self, params: dict) -> None:
+        with QSignalBlocker(self):
+            self.text_input.setText(params.get("text", ""))
+            self.text_color = QColor(*params.get("color", (255, 255, 255)))
+            self.color_button.setText(f"文字颜色  {self.text_color.name().upper()}")
+            for control, value in (
+                (self.font_size, params.get("font_size", 48)),
+                (self.opacity, params.get("opacity", 100)),
+                (self.stroke, params.get("stroke_width", 0)),
+                (self.x_position, params.get("x_percent", 50)),
+                (self.y_position, params.get("y_percent", 50)),
+            ):
+                control.setValue(round(value))
 
     def _choose_color(self) -> None:
         color = QColorDialog.getColor(self.text_color, self, "选择文字颜色")
@@ -433,7 +491,6 @@ class TextPanel(QWidget):
             self._emit_preview()
 
     def _emit_preview(self) -> None:
-        self._refresh_labels()
         operation = self.current_operation()
         self.preview_changed.emit(operation if operation.params["text"] else None)
 
@@ -455,9 +512,11 @@ class AdvancedPanel(QWidget):
     detect_requested = Signal()
     beauty_preview_requested = Signal(object)
     beauty_apply_requested = Signal(object)
+    watermark_changed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._watermark_coordinates = (50.0, 50.0)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
@@ -481,15 +540,9 @@ class AdvancedPanel(QWidget):
         hint.setWordWrap(True)
         layout.addWidget(hint)
         grid = QGridLayout()
-        self.dehaze_strength, self.dehaze_strength_value = _add_slider(
-            grid, 0, "去雾强度", 0, 100, 70, self._refresh_advanced_labels
-        )
-        self.dehaze_window, self.dehaze_window_value = _add_slider(
-            grid, 1, "暗通道窗口", 3, 31, 15, self._refresh_advanced_labels
-        )
-        self.dehaze_floor, self.dehaze_floor_value = _add_slider(
-            grid, 2, "最低透射率", 5, 50, 10, self._refresh_advanced_labels
-        )
+        self.dehaze_strength = _add_slider(grid, 0, "去雾强度", 0, 100, 70, suffix="%")
+        self.dehaze_window = _add_slider(grid, 1, "暗通道窗口", 1, 15, 7, scale=2, offset=1)
+        self.dehaze_floor = _add_slider(grid, 2, "最低透射率", 5, 50, 10, suffix="%")
         layout.addLayout(grid)
         layout.addStretch(1)
         preview = QPushButton("预览去雾")
@@ -503,13 +556,16 @@ class AdvancedPanel(QWidget):
         layout.addWidget(preview)
         layout.addWidget(apply_button)
         layout.addWidget(cancel)
-        self._refresh_advanced_labels()
         return page
 
     def _build_watermark_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(4, 12, 4, 4)
+        hint = QLabel("点「预览水印」，再拖动画布上的水印框。")
+        hint.setObjectName("panelHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.watermark_text = QLineEdit("数字暗房")
         self.watermark_text.setPlaceholderText("水印文字；可改用 PNG 图片")
         layout.addWidget(self.watermark_text)
@@ -522,15 +578,13 @@ class AdvancedPanel(QWidget):
         layout.addWidget(choose_image)
 
         grid = QGridLayout()
-        self.watermark_opacity, self.watermark_opacity_value = _add_slider(
-            grid, 0, "不透明度", 5, 90, 28, self._refresh_advanced_labels
-        )
-        self.watermark_scale, self.watermark_scale_value = _add_slider(
-            grid, 1, "相对尺寸", 3, 45, 16, self._refresh_advanced_labels
-        )
+        self.watermark_opacity = _add_slider(grid, 0, "不透明度", 5, 90, 28, suffix="%")
+        self.watermark_scale = _add_slider(grid, 1, "相对尺寸", 3, 45, 16, suffix="%")
         layout.addLayout(grid)
         self.watermark_position = QComboBox()
-        self.watermark_position.addItems(("左上", "中上", "右上", "左中", "中", "右中", "左下", "中下", "右下"))
+        self.watermark_position.addItems(
+            ("左上", "中上", "右上", "左中", "中", "右中", "左下", "中下", "右下", "自定义")
+        )
         self.watermark_position.setCurrentText("右下")
         self.watermark_repeat = QCheckBox("重复平铺")
         layout.addWidget(QLabel("水印位置"))
@@ -548,6 +602,11 @@ class AdvancedPanel(QWidget):
         layout.addWidget(preview)
         layout.addWidget(apply_button)
         layout.addWidget(cancel)
+        self.watermark_text.textChanged.connect(self.watermark_changed)
+        self.watermark_opacity.valueChanged.connect(self.watermark_changed)
+        self.watermark_scale.valueChanged.connect(self.watermark_changed)
+        self.watermark_position.currentTextChanged.connect(self.watermark_changed)
+        self.watermark_repeat.toggled.connect(self.watermark_changed)
         return page
 
     def _build_face_tab(self) -> QWidget:
@@ -566,12 +625,8 @@ class AdvancedPanel(QWidget):
         layout.addWidget(detect)
 
         grid = QGridLayout()
-        self.beauty_smooth, self.beauty_smooth_value = _add_slider(
-            grid, 0, "磨皮强度", 0, 100, 55, self._refresh_advanced_labels
-        )
-        self.beauty_brighten, self.beauty_brighten_value = _add_slider(
-            grid, 1, "面部提亮", -20, 30, 8, self._refresh_advanced_labels
-        )
+        self.beauty_smooth = _add_slider(grid, 0, "磨皮强度", 0, 100, 55, suffix="%")
+        self.beauty_brighten = _add_slider(grid, 1, "面部提亮", -20, 30, 8)
         layout.addLayout(grid)
         layout.addStretch(1)
         preview = QPushButton("预览人脸美颜")
@@ -588,7 +643,7 @@ class AdvancedPanel(QWidget):
         return page
 
     def dehaze_operation(self) -> EditOperation:
-        window = self.dehaze_window.value() | 1
+        window = 2 * self.dehaze_window.value() + 1
         params = {
             "strength": self.dehaze_strength.value(),
             "window": window,
@@ -607,8 +662,16 @@ class AdvancedPanel(QWidget):
             "position": self.watermark_position.currentText(),
             "repeat": self.watermark_repeat.isChecked(),
         }
+        if params["position"] == "自定义":
+            params["x_percent"], params["y_percent"] = self._watermark_coordinates
         kind = "图片" if image_path else "文字"
         return EditOperation("watermark", f"{kind}水印 {params['opacity']}%", params)
+
+    def set_watermark_position(self, x_percent: float, y_percent: float) -> None:
+        self._watermark_coordinates = (x_percent, y_percent)
+        with QSignalBlocker(self.watermark_position):
+            self.watermark_position.setCurrentText("自定义")
+        self.watermark_changed.emit()
 
     def beauty_params(self) -> dict[str, int]:
         return {
@@ -632,25 +695,35 @@ class AdvancedPanel(QWidget):
             self, "选择水印图片", "", "PNG 图片 (*.png);;所有图片 (*.png *.jpg *.jpeg *.webp)"
         )
         if path:
-            self.watermark_image.setText(path)
-            self.watermark_text.clear()
+            with QSignalBlocker(self.watermark_text):
+                self.watermark_image.setText(path)
+                self.watermark_text.clear()
+            self.watermark_changed.emit()
 
-    def _refresh_advanced_labels(self) -> None:
-        if hasattr(self, "dehaze_strength_value"):
-            self.dehaze_strength_value.setText(f"{self.dehaze_strength.value()}%")
-            self.dehaze_window_value.setText(str(self.dehaze_window.value() | 1))
-            self.dehaze_floor_value.setText(f"{self.dehaze_floor.value()}%")
-        if hasattr(self, "watermark_opacity_value"):
-            self.watermark_opacity_value.setText(f"{self.watermark_opacity.value()}%")
-            self.watermark_scale_value.setText(f"{self.watermark_scale.value()}%")
-        if hasattr(self, "beauty_smooth_value"):
-            self.beauty_smooth_value.setText(f"{self.beauty_smooth.value()}%")
-            self.beauty_brighten_value.setText(f"{self.beauty_brighten.value():+d}")
+    def load_preview_values(self, kind: str, params: dict) -> None:
+        with QSignalBlocker(self):
+            if kind == "watermark" and params:
+                self.watermark_text.setText(params["text"])
+                self.watermark_image.setText(params["image_path"])
+                self.watermark_opacity.setValue(params["opacity"])
+                self.watermark_scale.setValue(params["scale"])
+                self.watermark_position.setCurrentText(params["position"])
+                self.watermark_repeat.setChecked(params["repeat"])
+                self._watermark_coordinates = (params.get("x_percent", 50.0), params.get("y_percent", 50.0))
+            elif kind == "dehaze" and params:
+                self.dehaze_strength.setValue(params["strength"])
+                self.dehaze_window.setValue((params["window"] - 1) // 2)
+                self.dehaze_floor.setValue(params["min_transmission"])
+            elif kind == "beauty" and params:
+                self.beauty_smooth.setValue(params["smooth"])
+                self.beauty_brighten.setValue(params["brighten"])
 
 
 class GeometryPanel(QWidget):
     rotate_requested = Signal(int)
     angle_requested = Signal(int)
+    angle_preview_requested = Signal(int)
+    cancel_requested = Signal()
     crop_requested = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -661,7 +734,7 @@ class GeometryPanel(QWidget):
         title = QLabel("构图工具")
         title.setObjectName("panelTitle")
         layout.addWidget(title)
-        hint = QLabel("旋转会立即写入历史；裁剪通过画布拖框确认。")
+        hint = QLabel("拖动滑块预览旋转角度，点「应用任意角度」保存。")
         hint.setObjectName("panelHint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -670,26 +743,48 @@ class GeometryPanel(QWidget):
         right = QPushButton("向右旋转 90°")
         right.clicked.connect(lambda: self.rotate_requested.emit(3))
         angle_grid = QGridLayout()
-        self.angle, self.angle_value = _add_slider(
-            angle_grid, 0, "任意角度", -45, 45, 0, self._refresh_angle
+        self.angle = _add_slider(
+            angle_grid, 0, "任意角度", -45, 45, 0, self._refresh_angle, suffix="°"
         )
-        apply_angle = QPushButton("应用任意角度")
-        apply_angle.clicked.connect(self._apply_angle)
+        self.apply_angle = QPushButton("应用任意角度")
+        self.apply_angle.setObjectName("primaryButton")
+        self.apply_angle.clicked.connect(self._apply_angle)
+        self.cancel_angle = QPushButton("取消预览")
+        self.cancel_angle.setObjectName("secondaryButton")
+        self.cancel_angle.clicked.connect(self._cancel_angle)
         crop = QPushButton("进入裁剪…")
-        crop.setObjectName("primaryButton")
         crop.clicked.connect(self.crop_requested)
         layout.addWidget(left)
         layout.addWidget(right)
         layout.addLayout(angle_grid)
-        layout.addWidget(apply_angle)
+        layout.addWidget(self.apply_angle)
+        layout.addWidget(self.cancel_angle)
         layout.addSpacing(6)
         layout.addWidget(crop)
         layout.addStretch(1)
+        self.reset_values(emit=False)
 
     def _refresh_angle(self) -> None:
-        self.angle_value.setText(f"{self.angle.value():+d}°")
+        angle = self.angle.value()
+        self.apply_angle.setEnabled(bool(angle))
+        self.cancel_angle.setEnabled(bool(angle))
+        self.angle_preview_requested.emit(angle)
+
+    def load_values(self, angle: int) -> None:
+        with QSignalBlocker(self):
+            self.angle.setValue(angle)
+
+    def reset_values(self, emit: bool = False) -> None:
+        if emit:
+            self.angle.setValue(0)
+        else:
+            self.load_values(0)
+
+    def _cancel_angle(self) -> None:
+        self.reset_values()
+        self.cancel_requested.emit()
 
     def _apply_angle(self) -> None:
         if self.angle.value():
             self.angle_requested.emit(self.angle.value())
-            self.angle.setValue(0)
+            self.reset_values(emit=False)

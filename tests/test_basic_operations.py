@@ -2,6 +2,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 from photo_editor.core.image_document import ImageDocument
 from photo_editor.operations.basic import (
@@ -57,11 +58,19 @@ def test_rotate_and_crop_pipeline() -> None:
     assert cropped.shape == (2, 2, 3)
 
 
-def test_free_rotation_expands_canvas() -> None:
-    source = np.zeros((40, 80, 3), dtype=np.uint8)
-    result = apply_operation(source, EditOperation("rotate", "旋转", {"angle": 30}))
-    assert result.shape[0] > source.shape[0]
-    assert result.shape[1] > source.shape[1]
+@pytest.mark.parametrize("pixel", [170, (80, 140, 200), (80, 140, 200, 160)])
+def test_free_rotation_expands_canvas_without_reflected_corners(
+    pixel: int | tuple[int, ...],
+) -> None:
+    source = np.empty((40, 80, *np.shape(pixel)), dtype=np.uint8)
+    source[...] = pixel
+
+    result = apply_operation(source, EditOperation("rotate", "旋转", {"angle": 45}))
+
+    assert result.shape == (85, 85, *source.shape[2:])
+    np.testing.assert_array_equal(result[42, 42], pixel)
+    corners = result[np.ix_([0, -1], [0, -1])]
+    assert not np.any(corners)
 
 
 def test_document_renders_operations_and_saves_unicode_path(tmp_path: Path) -> None:

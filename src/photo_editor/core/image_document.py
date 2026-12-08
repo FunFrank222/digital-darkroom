@@ -98,9 +98,24 @@ class ImageDocument:
         self._render_cache = None
         return operation
 
-    def render(self, preview: EditOperation | None = None) -> np.ndarray:
+    def replace_operation(self, index: int, operation: EditOperation) -> None:
+        self.operations[index] = operation
+        self._render_cache = None
+
+    def set_operations(self, operations: tuple[EditOperation, ...]) -> None:
+        self.operations[:] = operations
+        self._render_cache = None
+
+    def render(
+        self, preview: EditOperation | None = None, *, replace_index: int | None = None
+    ) -> np.ndarray:
         if self.source_pixels is None:
             raise RuntimeError("没有已打开的图片。")
+        if preview is not None and replace_index is not None:
+            result = self.source_pixels
+            for index, operation in enumerate(self.operations):
+                result = apply_operation(result, preview if index == replace_index else operation)
+            return result.copy()
         if self._render_cache is None:
             result = self.source_pixels
             for operation in self.operations:

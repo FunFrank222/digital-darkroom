@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QWidget
 
 class CurveEditor(QWidget):
     points_changed = Signal()
+    gesture_started = Signal()
+    gesture_finished = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -16,16 +18,20 @@ class CurveEditor(QWidget):
         self._selected_index: int | None = None
         self.setMinimumHeight(170)
         self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def points(self) -> list[list[int]]:
         return [point.copy() for point in self._points]
 
     def reset_curve(self, emit: bool = True) -> None:
-        self._points = [[0, 0], [255, 255]]
-        self._selected_index = None
-        self.update()
+        self.set_points([[0, 0], [255, 255]])
         if emit:
             self.points_changed.emit()
+
+    def set_points(self, points: list[list[int]]) -> None:
+        self._points = [point.copy() for point in points]
+        self._selected_index = None
+        self.update()
 
     def _plot_rect(self):
         return self.rect().adjusted(8, 8, -8, -8)
@@ -73,6 +79,7 @@ class CurveEditor(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self.gesture_started.emit()
         position = event.position()
         distances = [
             (self._to_widget(point) - position).manhattanLength() for point in self._points
@@ -81,9 +88,12 @@ class CurveEditor(QWidget):
         if distances[nearest] <= 14:
             self._selected_index = nearest
         elif len(self._points) < 10 and self._plot_rect().contains(position.toPoint()):
-            self._points.append(self._from_widget(position))
-            self._points.sort(key=lambda point: point[0])
-            self._selected_index = self._points.index(self._from_widget(position))
+            point = self._from_widget(position)
+            if all(existing[0] != point[0] for existing in self._points):
+                self._points.append(point)
+                self._points.sort(key=lambda point: point[0])
+                self._selected_index = self._points.index(point)
+                self.points_changed.emit()
         self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
@@ -105,6 +115,7 @@ class CurveEditor(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._selected_index = None
+            self.gesture_finished.emit()
             self.update()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
@@ -117,6 +128,7 @@ class CurveEditor(QWidget):
         nearest = min(range(len(distances)), key=distances.__getitem__)
         if 0 < nearest < len(self._points) - 1 and distances[nearest] <= 14:
             self._points.pop(nearest)
+            self._selected_index = None
             self.points_changed.emit()
             self.update()
 
