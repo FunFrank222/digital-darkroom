@@ -70,23 +70,44 @@ class FaceDetector:
         else:
             bgr = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
         height, width = bgr.shape[:2]
-        detector = self._ensure_detector(width, height)
-        try:
-            _, faces = detector.detect(bgr)
-        except cv2.error as exc:
-            raise FaceModelError("人脸检测运行失败。") from exc
-        if faces is None:
-            return []
+        # Preserve native detail on ordinary photos and bound the cost on large ones.
+        native_scale = min(1.0, 1600 / max(width, height))
+        scales = [native_scale]
+        if max(width, height) <= 1000:
+            scales.append(min(2.0, 1600 / max(width, height)))
+
         boxes: list[list[int]] = []
-        for face in faces:
-            x, y, box_width, box_height = face[:4]
-            left = max(0, int(round(x)))
-            top = max(0, int(round(y)))
-            right = min(width, int(round(x + box_width)))
-            bottom = min(height, int(round(y + box_height)))
-            if right > left and bottom > top:
-                boxes.append([left, top, right - left, bottom - top])
-        return boxes
+        scores: list[float] = []
+        for scale in scales:
+            scaled_width = max(1, round(width * scale))
+            scaled_height = max(1, round(height * scale))
+            image = bgr if scale == 1 else cv2.resize(
+                bgr, (scaled_width, scaled_height),
+                interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA,
+            )
+            detector = self._ensure_detector(scaled_width, scaled_height)
+            try:
+                _, faces = detector.detect(image)
+            except cv2.error as exc:
+                raise FaceModelError("人脸检测运行失败。") from exc
+            if faces is None:
+                continue
+            scale_x = width / scaled_width
+            scale_y = height / scaled_height
+            for face in faces:
+                x, y, box_width, box_height = face[:4]
+                left = max(0, round(float(x) * scale_x))
+                top = max(0, round(float(y) * scale_y))
+                right = min(width, round(float(x + box_width) * scale_x))
+                bottom = min(height, round(float(y + box_height) * scale_y))
+                if right > left and bottom > top:
+                    boxes.append([left, top, right - left, bottom - top])
+                    scores.append(float(face[-1]))
+
+        if not boxes:
+            return []
+        indices = cv2.dnn.NMSBoxes(boxes, scores, 0.0, 0.3)
+        return [boxes[index] for index in np.asarray(indices).reshape(-1)]
 
 
 def draw_face_boxes(pixels: np.ndarray, boxes: list[list[int]]) -> np.ndarray:
@@ -132,21 +153,24 @@ def beautify_faces(
 
     height, width = color.shape[:2]
     mask = np.zeros((height, width), dtype=np.float32)
-    box_limit = np.zeros_like(mask)
     for x, y, box_width, box_height in boxes:
         left = max(0, int(x))
         top = max(0, int(y))
-        right = min(width, left + max(1, int(box_width)))
-        bottom = min(height, top + max(1, int(box_height)))
+        right = min(width, int(x) + max(1, int(box_width)))
+        bottom = min(height, int(y) + max(1, int(box_height)))
         if right <= left or bottom <= top:
             continue
-        center = ((left + right) // 2, (top + bottom) // 2)
-        axes = (max(1, int((right - left) * 0.44)), max(1, int((bottom - top) * 0.48)))
-        cv2.ellipse(mask, center, axes, 0, 0, 360, 1.0, -1)
-        box_limit[top:bottom, left:right] = 1.0
+        # Fade across a fixed fraction of each face, independent of image size.
+        face_width = right - left
+        face_height = bottom - top
+        horizontal = (np.arange(face_width, dtype=np.float32) + 0.5) * (2 / face_width) - 1
+        vertical = (np.arange(face_height, dtype=np.float32) + 0.5) * (2 / face_height) - 1
+        radius = np.hypot(horizontal[None, :], vertical[:, None])
+        weight = np.clip((1 - radius) / 0.5, 0, 1)
+        weight = weight * weight * (3 - 2 * weight)
+        region = mask[top:bottom, left:right]
+        np.maximum(region, weight, out=region)
 
-    feather = max(3, int(min(height, width) * 0.015) | 1)
-    mask = cv2.GaussianBlur(mask, (feather, feather), 0) * box_limit
     mask = mask[:, :, None]
 
     amount = float(np.clip(smooth, 0, 100)) / 100.0

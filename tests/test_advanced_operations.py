@@ -91,3 +91,25 @@ def test_advanced_operations_run_through_pipeline() -> None:
     )
     assert watermarked.shape == source.shape
     assert beautified.shape == source.shape
+
+
+def test_detection_recovers_upscaled_face_and_merges_duplicate(monkeypatch):
+    detector = FaceDetector()
+
+    class ScaleSensitiveDetector:
+        def detect(self, image):
+            if image.shape[1] == 100:
+                return 1, np.array([[50, 20, 20, 20, 0.95]])
+            return 1, np.array([[100, 40, 40, 40, 0.85], [20, 20, 16, 16, 0.82]])
+
+    monkeypatch.setattr(detector, "_ensure_detector", lambda *_: ScaleSensitiveDetector())
+    pixels = np.zeros((80, 100, 3), dtype=np.uint8)
+    assert detector.detect(pixels) == [[50, 20, 20, 20], [10, 10, 8, 8]]
+
+
+def test_beauty_brightening_fades_before_reaching_face_edge():
+    pixels = np.full((160, 160, 4), 100, dtype=np.uint8)
+    result = beautify_faces(pixels, [[30, 30, 100, 100]], smooth=0, brighten=30)
+    assert result[80, 80, 0] > result[35, 80, 0] > result[30, 80, 0]
+    assert result[30, 80, 0] == pixels[30, 80, 0]
+    np.testing.assert_array_equal(result[:, :, 3], pixels[:, :, 3])
