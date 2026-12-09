@@ -6,6 +6,8 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from photo_editor.ui.styles import ACCENT_COLOR, CANVAS_COLOR, PLOT_BORDER
+
 
 class CurveEditor(QWidget):
     points_changed = Signal()
@@ -53,8 +55,8 @@ class CurveEditor(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = self._plot_rect()
-        painter.fillRect(rect, QColor("#11171c"))
-        painter.setPen(QPen(QColor("#2f3a43"), 1))
+        painter.fillRect(rect, QColor(CANVAS_COLOR))
+        painter.setPen(QPen(QColor(PLOT_BORDER), 1))
         for fraction in (0.25, 0.5, 0.75):
             x = rect.left() + round(rect.width() * fraction)
             y = rect.top() + round(rect.height() * fraction)
@@ -67,12 +69,12 @@ class CurveEditor(QWidget):
         path = QPainterPath(self._to_widget(self._points[0]))
         for point in self._points[1:]:
             path.lineTo(self._to_widget(point))
-        painter.setPen(QPen(QColor("#d7a64a"), 2))
+        painter.setPen(QPen(QColor(ACCENT_COLOR), 2))
         painter.drawPath(path)
 
         for index, point in enumerate(self._points):
             center = self._to_widget(point)
-            painter.setBrush(QColor("#f0c36c") if index == self._selected_index else QColor("#dce4e8"))
+            painter.setBrush(QColor(ACCENT_COLOR) if index == self._selected_index else QColor("#f5f5f8"))
             painter.setPen(QPen(QColor("#1c242a"), 2))
             painter.drawEllipse(center, 5, 5)
 

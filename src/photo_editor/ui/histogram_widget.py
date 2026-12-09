@@ -7,6 +7,8 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from photo_editor.ui.styles import CANVAS_COLOR, PLOT_BORDER
+
 
 class HistogramWidget(QWidget):
     def __init__(self, parent=None) -> None:
@@ -43,8 +45,8 @@ class HistogramWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = self.rect().adjusted(8, 8, -8, -8)
-        painter.fillRect(rect, QColor("#11171c"))
-        painter.setPen(QPen(QColor("#2c3740"), 1))
+        painter.fillRect(rect, QColor(CANVAS_COLOR))
+        painter.setPen(QPen(QColor(PLOT_BORDER), 1))
         painter.drawRect(rect)
         if not self._histograms:
             return
