@@ -13,22 +13,28 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QKeySequence,
+    QPainter,
     QUndoStack,
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QDockWidget,
     QFileDialog,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
+    QSplitter,
     QStackedWidget,
     QStatusBar,
     QToolBar,
+    QToolButton,
     QUndoView,
     QVBoxLayout,
     QWidget,
@@ -61,6 +67,24 @@ from photo_editor.ui.workers import ImageTask
 LOGGER = logging.getLogger(__name__)
 
 
+class ElidedLabel(QLabel):
+    """Keep long file names and paths from crowding neighboring controls."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__(text)
+        self.setMinimumWidth(1)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        rect = self.contentsRect().adjusted(8, 0, -8, 0)
+        if rect.isEmpty():
+            return
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        filename = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideMiddle, rect.width())
+        painter.drawText(rect, int(self.alignment()), filename)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -87,13 +111,12 @@ class MainWindow(QMainWindow):
         self.image_view = ImageView(self)
         self.image_view.open_requested.connect(self.open_image_dialog)
         self.image_view.overlay_moved.connect(self._move_overlay)
-        self.setCentralWidget(self.image_view)
 
         self._create_actions()
         self._create_menu_bar()
         self._create_toolbar()
-        self._create_tool_dock()
-        self._create_work_dock()
+        self._create_inspector()
+        self._create_workspace()
         self._create_status_bar()
         self._restore_window_state()
         self.undo_stack.cleanChanged.connect(self._update_window_title)
@@ -161,10 +184,10 @@ class MainWindow(QMainWindow):
         edit_menu.addSeparator()
         edit_menu.addAction(self.curves_action)
 
-        view_menu = self.menuBar().addMenu("视图")
-        view_menu.addAction(self.fit_action)
-        view_menu.addAction(self.zoom_in_action)
-        view_menu.addAction(self.zoom_out_action)
+        self.view_menu = self.menuBar().addMenu("视图")
+        self.view_menu.addAction(self.fit_action)
+        self.view_menu.addAction(self.zoom_in_action)
+        self.view_menu.addAction(self.zoom_out_action)
 
         help_menu = self.menuBar().addMenu("帮助")
         help_menu.addAction(self.about_action)
@@ -174,91 +197,138 @@ class MainWindow(QMainWindow):
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        brand = QLabel("数字暗房")
+        brand.setObjectName("workspaceBrand")
+        toolbar.addWidget(brand)
+        toolbar.addSeparator()
         toolbar.addAction(self.open_action)
-        toolbar.addAction(self.save_as_action)
         toolbar.addSeparator()
         toolbar.addAction(self.undo_action)
         toolbar.addAction(self.redo_action)
         toolbar.addAction(self.restore_original_action)
-        toolbar.addSeparator()
-        toolbar.addAction(self.fit_action)
-        toolbar.addAction(self.zoom_out_action)
-        toolbar.addAction(self.zoom_in_action)
-        toolbar.addSeparator()
+        self.filename_label = ElidedLabel()
+        self.filename_label.setObjectName("workspaceFilename")
+        self.filename_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        toolbar.addWidget(self.filename_label)
+        export_button = QPushButton("导出")
+        export_button.setObjectName("exportButton")
+        export_button.setToolTip("另存为…")
+        export_button.clicked.connect(self.save_as_action.trigger)
+        self.save_as_action.changed.connect(
+            lambda: export_button.setEnabled(self.save_as_action.isEnabled())
+        )
+        toolbar.addWidget(export_button)
+        self.addToolBar(toolbar)
+
+    def _create_canvas_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("canvasBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 2, 14, 2)
+        for action in (self.fit_action, self.zoom_out_action, self.zoom_in_action):
+            button = QToolButton()
+            button.setDefaultAction(action)
+            layout.addWidget(button)
+        layout.addStretch(1)
         self.compare_button = QPushButton("按住看原图")
         self.compare_button.setObjectName("compareButton")
         self.compare_button.setEnabled(False)
         self.compare_button.pressed.connect(self._show_source_image)
         self.compare_button.released.connect(self._restore_current_preview)
-        toolbar.addWidget(self.compare_button)
-        self.addToolBar(toolbar)
+        layout.addWidget(self.compare_button)
+        return bar
 
-    def _create_tool_dock(self) -> None:
-        dock = QDockWidget("调整工具", self)
-        dock.setObjectName("toolsDock")
-        dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        dock.setMinimumWidth(220)
-
-        panel = QWidget(dock)
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(14, 16, 14, 16)
-        layout.setSpacing(10)
-
-        eyebrow = QLabel("EDITING MODULES")
-        eyebrow.setObjectName("eyebrow")
-        layout.addWidget(eyebrow)
-
-        for label in ("构图", "光线", "颜色", "细节", "高级", "文字与水印"):
+    def _create_tool_navigation(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("toolNavigation")
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(14, 5, 14, 7)
+        layout.setSpacing(8)
+        layout.addStretch(1)
+        self.tool_group = QButtonGroup(panel)
+        for label, page in (
+            ("构图", "geometry"),
+            ("光线", "adjust"),
+            ("颜色", "color"),
+            ("细节", "detail"),
+            ("高级", "advanced"),
+            ("文字与水印", "text"),
+        ):
             button = QPushButton(label)
             button.setObjectName("toolCategory")
             button.setCheckable(True)
             button.setEnabled(False)
-            button.setToolTip("将在后续开发阶段启用")
+            button.clicked.connect(
+                lambda checked, page=page, label=label: self._show_work_panel(page, label)
+            )
+            self.tool_group.addButton(button)
             self.tool_buttons[label] = button
             layout.addWidget(button)
 
-        self.tool_buttons["构图"].clicked.connect(
-            lambda: self._show_work_panel("geometry", "构图")
-        )
-        self.tool_buttons["光线"].clicked.connect(
-            lambda: self._show_work_panel("adjust", "光线")
-        )
-        self.tool_buttons["颜色"].clicked.connect(
-            lambda: self._show_work_panel("color", "颜色")
-        )
-        self.tool_buttons["细节"].clicked.connect(
-            lambda: self._show_work_panel("detail", "细节")
-        )
-        self.tool_buttons["高级"].clicked.connect(
-            lambda: self._show_work_panel("advanced", "高级")
-        )
-        self.tool_buttons["文字与水印"].clicked.connect(
-            lambda: self._show_work_panel("text", "文字与水印")
-        )
+        inspector_button = QToolButton()
+        inspector_button.setDefaultAction(self.work_dock.toggleViewAction())
+        layout.addWidget(inspector_button)
         layout.addStretch(1)
-        dock.setWidget(panel)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        return panel
 
-    def _create_work_dock(self) -> None:
-        self.work_dock = QDockWidget("工作面板", self)
-        self.work_dock.setObjectName("historyDock")
-        self.work_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        self.work_dock.setMinimumWidth(270)
-
-        work_container = QWidget(self.work_dock)
-        work_layout = QVBoxLayout(work_container)
-        work_layout.setContentsMargins(0, 0, 0, 0)
-        work_layout.setSpacing(0)
-        histogram_label = QLabel("  RGB HISTOGRAM")
-        histogram_label.setObjectName("eyebrow")
+    def _create_inspector(self) -> None:
+        self.work_dock = QDockWidget("历史与直方图", self)
+        self.work_dock.setObjectName("workspaceInspector")
+        self.work_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
+        self.work_dock.setMinimumWidth(230)
+        container = QWidget(self.work_dock)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.addWidget(QLabel("RGB 直方图"))
         self.histogram = HistogramWidget()
-        work_layout.addWidget(histogram_label)
-        work_layout.addWidget(self.histogram)
-
-        self.work_stack = QStackedWidget(work_container)
+        layout.addWidget(self.histogram)
+        layout.addWidget(QLabel("编辑历史"))
         self.history_view = QUndoView(self.undo_stack)
         self.history_view.setObjectName("historyList")
         self.history_view.setEmptyLabel("原始图片")
+        layout.addWidget(self.history_view, 1)
+        self.work_dock.setWidget(container)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.work_dock)
+        self.view_menu.addSeparator()
+        self.view_menu.addAction(self.work_dock.toggleViewAction())
+        self.work_dock.hide()
+
+    def _create_workspace(self) -> None:
+        self.workspace = QSplitter(Qt.Orientation.Vertical)
+        self.workspace.setObjectName("workspaceSplitter")
+        self.workspace.setChildrenCollapsible(False)
+        self.workspace.setHandleWidth(5)
+
+        canvas = QWidget()
+        canvas_layout = QVBoxLayout(canvas)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.setSpacing(0)
+        stage = QWidget()
+        stage.setObjectName("workspaceCanvas")
+        stage_layout = QVBoxLayout(stage)
+        stage_layout.setContentsMargins(20, 12, 20, 12)
+        stage_layout.addWidget(self.image_view)
+        canvas_layout.addWidget(stage, 1)
+        canvas_layout.addWidget(self._create_canvas_bar())
+
+        tools = QWidget()
+        tools.setObjectName("workspaceTools")
+        tool_layout = QVBoxLayout(tools)
+        tool_layout.setContentsMargins(0, 0, 0, 0)
+        tool_layout.setSpacing(0)
+        self.work_stack = QStackedWidget()
+        self._create_editor_panels()
+        tool_layout.addWidget(self.work_stack)
+        tool_layout.addWidget(self._create_tool_navigation())
+        self.work_stack.hide()
+
+        self.workspace.addWidget(canvas)
+        self.workspace.addWidget(tools)
+        self.workspace.setStretchFactor(0, 1)
+        self.workspace.setStretchFactor(1, 0)
+        self.setCentralWidget(self.workspace)
+
+    def _create_editor_panels(self) -> None:
 
         self.adjustment_panel = AdjustmentPanel()
         self.adjustment_panel.preview_changed.connect(self._show_preview)
@@ -298,7 +368,7 @@ class MainWindow(QMainWindow):
         self.geometry_panel.cancel_requested.connect(self._discard_preview)
         self.geometry_panel.crop_requested.connect(self.crop_image)
 
-        self.panel_indexes = {"history": self.work_stack.addWidget(self.history_view)}
+        self.panel_indexes = {}
         for name, panel in (
             ("adjust", self.adjustment_panel),
             ("color", self.color_panel),
@@ -309,14 +379,12 @@ class MainWindow(QMainWindow):
         ):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
+            scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            panel.setMaximumWidth(740)
             scroll.setWidget(panel)
             self.panel_indexes[name] = self.work_stack.addWidget(scroll)
-        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
-        work_layout.addWidget(self.work_stack, 1)
-        self.work_dock.setWidget(work_container)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.work_dock)
         for slider in self.work_stack.findChildren(QSlider):
             slider.sliderPressed.connect(self._preview_history.begin_gesture)
             slider.sliderReleased.connect(self._preview_history.end_gesture)
@@ -328,7 +396,7 @@ class MainWindow(QMainWindow):
     def _create_status_bar(self) -> None:
         status = QStatusBar(self)
         self.setStatusBar(status)
-        self.file_status = QLabel("尚未打开图片")
+        self.file_status = ElidedLabel("尚未打开图片")
         self.image_status = QLabel("— × —  |  —")
         self.zoom_status = QLabel("100%")
         self.image_status.setObjectName("dataLabel")
@@ -356,6 +424,7 @@ class MainWindow(QMainWindow):
     def open_image(self, path: str | Path, confirm: bool = True) -> bool:
         if confirm and not self._confirm_discard_changes():
             return False
+        was_open = self.document.is_open
         try:
             pixels = self.document.open(path)
         except ImageLoadError as exc:
@@ -376,9 +445,15 @@ class MainWindow(QMainWindow):
         self._detected_faces = []
         self.image_view.set_image(pixels, reset_view=True)
         self.histogram.set_image(pixels)
+        if not was_open:
+            self.work_stack.setCurrentIndex(self.panel_indexes["adjust"])
+            self.tool_buttons["光线"].setChecked(True)
+            self.work_stack.show()
+            self._size_workspace_tray(195)
         assert self.document.source_path is not None
         self.settings.setValue("files/lastDirectory", str(self.document.source_path.parent))
         self.file_status.setText(str(self.document.source_path))
+        self.file_status.setToolTip(str(self.document.source_path))
         self._update_image_status(pixels)
         self.statusBar().showMessage("图片已打开", 2500)
         self._update_window_title()
@@ -411,6 +486,7 @@ class MainWindow(QMainWindow):
             return False
         self.undo_stack.setClean()
         self.file_status.setText(f"已导出：{saved_path}")
+        self.file_status.setToolTip(str(saved_path))
         self.statusBar().showMessage("图片保存完成", 3000)
         return True
 
@@ -432,8 +508,14 @@ class MainWindow(QMainWindow):
         self._active_preview = None
         self._overlay_placement = None
         self._detected_faces = []
-        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
+        self.work_stack.hide()
+        self._size_workspace_tray(0)
+        self.tool_group.setExclusive(False)
+        if checked := self.tool_group.checkedButton():
+            checked.setChecked(False)
+        self.tool_group.setExclusive(True)
         self.file_status.setText("尚未打开图片")
+        self.file_status.setToolTip("")
         self.image_status.setText("— × —  |  —")
         self._update_window_title()
         self._sync_actions()
@@ -453,7 +535,6 @@ class MainWindow(QMainWindow):
         else:
             self._reset_tool_panels()
             self._discard_preview()
-        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
 
     def _rotation_operation(self, angle: int) -> EditOperation:
         return EditOperation("rotate", f"旋转 {angle:+d}°", {"angle": angle})
@@ -613,16 +694,23 @@ class MainWindow(QMainWindow):
     def _push_operation(self, operation: EditOperation) -> None:
         command = AddOperationCommand(self.document, operation, self._on_pipeline_changed)
         self.undo_stack.push(command)
-        self.work_stack.setCurrentIndex(self.panel_indexes["history"])
 
     def _focus_curve_editor(self) -> None:
         if not self.document.is_open:
             return
         if self.work_stack.currentIndex() != self.panel_indexes["adjust"]:
             self._show_work_panel("adjust", "光线")
+        self.adjustment_panel.show_curve()
+        if self.workspace.sizes()[1] < 335:
+            self._size_workspace_tray(335)
         curve_editor = self.adjustment_panel.curve_editor
         self.work_stack.currentWidget().ensureWidgetVisible(curve_editor)
         curve_editor.setFocus()
+
+    def _size_workspace_tray(self, preferred_height: int) -> None:
+        height = self.workspace.height()
+        tray_height = min(preferred_height, height // 2)
+        self.workspace.setSizes([height - tray_height, tray_height])
 
     def _discard_preview(self) -> None:
         self._task_token += 1
@@ -822,10 +910,8 @@ class MainWindow(QMainWindow):
             self.zoom_out_action,
         ):
             action.setEnabled(enabled)
-        for label, button in self.tool_buttons.items():
-            implemented = label in {"构图", "光线", "颜色", "细节", "高级", "文字与水印"}
-            button.setEnabled(enabled and implemented)
-            button.setToolTip("" if implemented else "将在后续开发阶段启用")
+        for button in self.tool_buttons.values():
+            button.setEnabled(enabled)
         self.compare_button.setEnabled(enabled)
         self.restore_original_action.setEnabled(
             enabled and bool(self.document.operations or self._active_preview is not None)
@@ -843,9 +929,14 @@ class MainWindow(QMainWindow):
     def _update_window_title(self) -> None:
         if not self.document.is_open or self.document.source_path is None:
             self.setWindowTitle("数字暗房")
+            self.filename_label.clear()
+            self.filename_label.setToolTip("")
             return
         dirty = " *" if not self.undo_stack.isClean() else ""
-        self.setWindowTitle(f"{self.document.source_path.name}{dirty} — 数字暗房")
+        filename = self.document.source_path.name + dirty
+        self.filename_label.setText(filename)
+        self.filename_label.setToolTip(str(self.document.source_path))
+        self.setWindowTitle(f"{filename} — 数字暗房")
 
     def _confirm_discard_changes(self) -> bool:
         if not self.document.is_open or self.undo_stack.isClean():
@@ -881,8 +972,8 @@ class MainWindow(QMainWindow):
         )
 
     def _restore_window_state(self) -> None:
-        geometry = self.settings.value("window/geometry")
-        state = self.settings.value("window/state")
+        geometry = self.settings.value("window/bottomToolsGeometry")
+        state = self.settings.value("window/bottomToolsState")
         if geometry:
             self.restoreGeometry(geometry)
         if state:
@@ -892,6 +983,6 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard_changes():
             event.ignore()
             return
-        self.settings.setValue("window/geometry", self.saveGeometry())
-        self.settings.setValue("window/state", self.saveState())
+        self.settings.setValue("window/bottomToolsGeometry", self.saveGeometry())
+        self.settings.setValue("window/bottomToolsState", self.saveState())
         event.accept()

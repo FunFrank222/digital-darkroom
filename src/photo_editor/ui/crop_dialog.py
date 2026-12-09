@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from photo_editor.ui.styles import ACCENT_COLOR
+
 from photo_editor.ui.image_view import array_to_qimage
 
 
@@ -47,7 +49,7 @@ class CropCanvas(QWidget):
             painter.fillRect(QRect(self.image_rect.left(), selection.bottom(), self.image_rect.width(), self.image_rect.bottom() - selection.bottom()), shade)
             painter.fillRect(QRect(self.image_rect.left(), selection.top(), selection.left() - self.image_rect.left(), selection.height()), shade)
             painter.fillRect(QRect(selection.right(), selection.top(), self.image_rect.right() - selection.right(), selection.height()), shade)
-            painter.setPen(QPen(QColor("#d7a64a"), 2))
+            painter.setPen(QPen(QColor(ACCENT_COLOR), 2))
             painter.drawRect(selection)
 
             painter.setPen(QPen(QColor(255, 255, 255, 150), 1, Qt.PenStyle.DashLine))

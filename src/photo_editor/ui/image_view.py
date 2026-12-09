@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from photo_editor.operations.basic import free_rotation_transform
 from photo_editor.ui.overlay_geometry import affine_to_qtransform
+from photo_editor.ui.styles import ACCENT_COLOR, CANVAS_COLOR, MUTED_TEXT
 
 
 def array_to_qimage(pixels: np.ndarray) -> QImage:
@@ -65,7 +66,7 @@ class ImageView(QGraphicsView):
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.SmoothPixmapTransform
         )
-        self.setBackgroundBrush(QColor("#11161b"))
+        self.setBackgroundBrush(QColor(CANVAS_COLOR))
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -88,7 +89,7 @@ class ImageView(QGraphicsView):
         self._scene.setSceneRect(0, 0, 1200, 720)
 
         frame = QGraphicsRectItem(300, 150, 600, 360)
-        pen = QPen(QColor("#d7a64a"), 2, Qt.PenStyle.DashLine)
+        pen = QPen(QColor(ACCENT_COLOR), 2, Qt.PenStyle.DashLine)
         pen.setDashPattern([8, 8])
         frame.setPen(pen)
         self._scene.addItem(frame)
@@ -100,13 +101,13 @@ class ImageView(QGraphicsView):
         self._scene.addItem(title)
 
         hint = QGraphicsTextItem("拖入照片也可以")
-        hint.setDefaultTextColor(QColor("#8d9aa5"))
+        hint.setDefaultTextColor(QColor(MUTED_TEXT))
         hint.setFont(QFont("Microsoft YaHei UI", 11))
         hint.setPos(600 - hint.boundingRect().width() / 2, 420)
         self._scene.addItem(hint)
 
         formats = QGraphicsTextItem("JPG  ·  PNG  ·  BMP  ·  TIFF  ·  WEBP")
-        formats.setDefaultTextColor(QColor("#66737d"))
+        formats.setDefaultTextColor(QColor(MUTED_TEXT))
         formats.setFont(QFont("Cascadia Mono", 9))
         formats.setPos(600 - formats.boundingRect().width() / 2, 464)
         self._scene.addItem(formats)
@@ -134,7 +135,7 @@ class ImageView(QGraphicsView):
             self._rotation_background.setBrush(QColor("black"))
             self._rotation_background.setZValue(-1)
             self._overlay_outline = self._scene.addRect(QRectF())
-            pen = QPen(QColor("#f0c36c"), 2, Qt.PenStyle.DashLine)
+            pen = QPen(QColor(ACCENT_COLOR), 2, Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
             self._overlay_outline.setPen(pen)
             self._overlay_outline.setZValue(2)

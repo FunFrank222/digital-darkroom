@@ -280,3 +280,34 @@ def test_embedded_curves_share_preview_and_history_with_light_controls(editor) -
     np.testing.assert_array_equal(window.document.render(), expected)
     window.undo_action.trigger()
     assert not window.document.operations
+
+
+def test_bottom_tools_keep_preview_when_switching_parameters_or_opening_inspector(editor) -> None:
+    window, path = editor
+    assert not window.work_stack.isVisible()
+    assert window.open_image(path)
+    assert window.tool_buttons["光线"].isChecked()
+    panel = window.adjustment_panel
+    exposure = panel.sliders["exposure"]
+    brightness = panel.sliders["brightness"]
+    assert exposure.isVisible() and not brightness.isVisible()
+    exposure.setValue(6)
+
+    click_button(panel, "亮度")
+    assert brightness.isVisible() and not exposure.isVisible()
+    brightness.setValue(8)
+    preview = window._active_preview
+    assert preview.params["exposure"] == 6 and preview.params["brightness"] == 8
+    window.work_dock.toggleViewAction().trigger()
+    assert window.work_dock.isVisible()
+    assert window._active_preview == preview
+
+    click_button(panel, "应用")
+    assert window.document.operations == [preview]
+    assert window.work_stack.currentWidget().widget() is panel
+    assert window.history_view.model().rowCount() == 2
+    window.undo_action.trigger()
+    assert not window.document.operations
+    assert window.close_image()
+    assert not window.work_stack.isVisible()
+    assert not window.tool_buttons["光线"].isChecked()

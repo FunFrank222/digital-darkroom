@@ -8,6 +8,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractSlider,
+    QButtonGroup,
     QColorDialog,
     QCheckBox,
     QComboBox,
@@ -43,6 +44,7 @@ def _add_slider(
     decimals: int = 0,
     scale: int = 1,
     offset: int = 0,
+    inline: bool = False,
 ) -> QSlider:
     label = QLabel(label_text)
     slider = QSlider(Qt.Orientation.Horizontal)
@@ -101,23 +103,67 @@ def _add_slider(
     controls.addWidget(step_button("−", f"减小{label_text}", QAbstractSlider.SliderAction.SliderSingleStepSub))
     controls.addWidget(slider, 1)
     controls.addWidget(step_button("+", f"增大{label_text}", QAbstractSlider.SliderAction.SliderSingleStepAdd))
-    grid.addWidget(label, row * 2, 0, 1, 2)
-    grid.addLayout(controls, row * 2 + 1, 0)
-    grid.addWidget(editor, row * 2 + 1, 1)
+    if inline:
+        grid.addWidget(label, row, 0)
+        grid.addLayout(controls, row, 1)
+        grid.addWidget(editor, row, 2)
+    else:
+        grid.addWidget(label, row * 2, 0, 1, 2)
+        grid.addLayout(controls, row * 2 + 1, 0)
+        grid.addWidget(editor, row * 2 + 1, 1)
     return slider
 
 
-def _add_action_buttons(layout: QVBoxLayout, apply_callback, cancel_callback) -> None:
-    actions = QGridLayout()
+def _add_action_buttons(
+    layout: QVBoxLayout, apply_callback, cancel_callback, *, reset: QPushButton | None = None
+) -> None:
+    actions = QHBoxLayout()
     cancel = QPushButton("取消")
     cancel.setObjectName("secondaryButton")
     cancel.clicked.connect(cancel_callback)
     apply_button = QPushButton("应用")
     apply_button.setObjectName("primaryButton")
     apply_button.clicked.connect(apply_callback)
-    actions.addWidget(cancel, 0, 0)
-    actions.addWidget(apply_button, 0, 1)
+    if reset is not None:
+        actions.addWidget(reset)
+    actions.addStretch(1)
+    actions.addWidget(cancel)
+    actions.addWidget(apply_button)
     layout.addLayout(actions)
+
+
+class ParameterPicker(QWidget):
+    """Keep live controls in place while showing the selected parameter."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        self.content = QVBoxLayout()
+        layout.addLayout(self.content)
+        self.navigation = QHBoxLayout()
+        self.navigation.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.navigation.setSpacing(6)
+        layout.addLayout(self.navigation)
+        self.buttons = QButtonGroup(self)
+        self.pages: dict[str, tuple[QPushButton, QWidget]] = {}
+
+    def add_page(self, key: str, label: str, page: QWidget) -> None:
+        button = QPushButton(label)
+        button.setObjectName("parameterChoice")
+        button.setCheckable(True)
+        self.buttons.addButton(button)
+        self.navigation.addWidget(button)
+        page.hide()
+        self.content.addWidget(page)
+        self.pages[key] = (button, page)
+        button.clicked.connect(lambda: self.show_page(key))
+
+    def show_page(self, key: str) -> None:
+        self.pages[key][0].setChecked(True)
+        for name, (_, page) in self.pages.items():
+            page.setVisible(name == key)
 
 
 class AdjustmentPanel(QWidget):
@@ -139,36 +185,44 @@ class AdjustmentPanel(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        title = QLabel("光线与曲线")
-        title.setObjectName("panelTitle")
-        layout.addWidget(title)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        for row, (key, label, minimum, maximum) in enumerate(self.CONTROL_SPECS):
+        self.parameters = ParameterPicker()
+        layout.addWidget(self.parameters)
+        for key, label, minimum, maximum in self.CONTROL_SPECS:
+            page = QWidget()
+            grid = QGridLayout(page)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(10)
             self.sliders[key] = _add_slider(
-                grid, row, label, minimum, maximum, 0, self._emit_preview,
+                grid, 0, label, minimum, maximum, 0, self._emit_preview,
                 decimals=1 if key == "exposure" else 0,
                 suffix=" EV" if key == "exposure" else "",
+                inline=True,
             )
-        layout.addLayout(grid)
+            self.parameters.add_page(key, label, page)
 
+        curve_page = QWidget()
+        curve_layout = QVBoxLayout(curve_page)
+        curve_layout.setContentsMargins(0, 0, 0, 0)
+        curve_layout.setSpacing(2)
         hint = QLabel("单击添加曲线控制点，拖动调整，双击删除中间点。")
         hint.setObjectName("panelHint")
         hint.setWordWrap(True)
-        layout.addWidget(hint)
+        curve_layout.addWidget(hint)
         self.curve_editor = CurveEditor()
         self.curve_editor.setAccessibleName("光线曲线")
         self.curve_editor.points_changed.connect(self._emit_preview)
-        layout.addWidget(self.curve_editor)
+        curve_layout.addWidget(self.curve_editor)
+        self.parameters.add_page("curve", "曲线", curve_page)
+        self.parameters.show_page("exposure")
 
         reset = QPushButton("全部归零")
-        reset.setObjectName("secondaryButton")
+        reset.setObjectName("quietButton")
         reset.clicked.connect(lambda: self.reset_values())
-        layout.addWidget(reset)
         layout.addStretch(1)
-        _add_action_buttons(layout, self._apply, self._cancel)
+        _add_action_buttons(layout, self._apply, self._cancel, reset=reset)
+
+    def show_curve(self) -> None:
+        self.parameters.show_page("curve")
 
     def current_operation(self) -> EditOperation:
         values = {key: slider.value() for key, slider in self.sliders.items()}
@@ -229,40 +283,49 @@ class ColorPanel(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(9)
 
-        title = QLabel("颜色与 HSL")
-        title.setObjectName("panelTitle")
-        layout.addWidget(title)
-
-        grid = QGridLayout()
+        parameters = ParameterPicker()
+        layout.addWidget(parameters)
         specs = (
-            ("saturation", "饱和度"),
-            ("temperature", "色温  冷 ↔ 暖"),
-            ("tint", "色调  绿 ↔ 洋红"),
+            ("saturation", "饱和度", "饱和度"),
+            ("temperature", "色温", "色温  冷 ↔ 暖"),
+            ("tint", "色调", "色调  绿 ↔ 洋红"),
         )
-        for row, (key, label) in enumerate(specs):
-            self.sliders[key] = _add_slider(grid, row, label, -100, 100, 0, self._emit_preview)
-        layout.addLayout(grid)
+        for key, name, label in specs:
+            page = QWidget()
+            grid = QGridLayout(page)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(10)
+            self.sliders[key] = _add_slider(grid, 0, label, -100, 100, 0, self._emit_preview, inline=True)
+            parameters.add_page(key, name, page)
 
         channel_label = QLabel("HSL 目标颜色")
+        hsl_page = QWidget()
+        hsl_layout = QVBoxLayout(hsl_page)
+        hsl_layout.setContentsMargins(0, 0, 0, 0)
+        channel = QHBoxLayout()
         self.channel_combo = QComboBox()
         self.channel_combo.addItems(("全部", "红", "橙", "黄", "绿", "青", "蓝", "紫", "洋红"))
         self.channel_combo.currentTextChanged.connect(self._emit_preview)
-        layout.addWidget(channel_label)
-        layout.addWidget(self.channel_combo)
+        channel_label.setBuddy(self.channel_combo)
+        channel.addWidget(channel_label)
+        channel.addWidget(self.channel_combo)
+        channel.addStretch(1)
+        hsl_layout.addLayout(channel)
 
         hsl_grid = QGridLayout()
         for row, (key, label) in enumerate(
             (("hsl_hue", "色相"), ("hsl_saturation", "HSL 饱和度"), ("hsl_lightness", "HSL 明度"))
         ):
             self.sliders[key] = _add_slider(hsl_grid, row, label, -100, 100, 0, self._emit_preview)
-        layout.addLayout(hsl_grid)
+        hsl_layout.addLayout(hsl_grid)
+        parameters.add_page("hsl", "HSL", hsl_page)
+        parameters.show_page("saturation")
         layout.addStretch(1)
 
         reset = QPushButton("全部归零")
-        reset.setObjectName("secondaryButton")
+        reset.setObjectName("quietButton")
         reset.clicked.connect(lambda: self.reset_values())
-        layout.addWidget(reset)
-        _add_action_buttons(layout, self._apply, self._cancel)
+        _add_action_buttons(layout, self._apply, self._cancel, reset=reset)
 
     def current_operation(self) -> EditOperation:
         values = {key: slider.value() for key, slider in self.sliders.items()}
