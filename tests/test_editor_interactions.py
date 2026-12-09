@@ -3,8 +3,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import QLocale, QPoint, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QLocale, QPoint, QPointF, Qt
+from PySide6.QtGui import QAction, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QFileDialog, QPushButton, QSpinBox, QToolButton
 
@@ -102,7 +102,7 @@ def test_edit_existing_text_and_drag_respects_later_rotation(editor) -> None:
     panel.text_input.setText("Before")
     drag_overlay(window, QPoint(-35, 0))
     assert panel.x_position.value() < 50
-    click_button(panel, "应用")
+    click_button(panel, "添加文字")
     original = window.document.operations[0]
     window.rotate_image(1)
     rotated = window.document.render()
@@ -115,7 +115,7 @@ def test_edit_existing_text_and_drag_respects_later_rotation(editor) -> None:
     assert panel.y_position.value() > original.params["y_percent"]
     assert window.document.operations[0] == original
     expected = window.document.render(window._active_preview, replace_index=0)
-    click_button(panel, "应用")
+    click_button(panel, "保存修改")
 
     assert [operation.kind for operation in window.document.operations] == ["text", "rotate"]
     assert window.document.operations[0].params["text"] == "After"
@@ -221,7 +221,7 @@ def test_drag_is_one_undo_step_and_applied_tools_share_history(editor) -> None:
 
     window.tool_buttons["文字与水印"].click()
     window.text_panel.text_input.setText("Edited")
-    click_button(window.text_panel, "应用")
+    click_button(window.text_panel, "添加文字")
     states.append(window.document.render())
 
     window.tool_buttons["高级"].click()
@@ -284,13 +284,14 @@ def test_embedded_curves_share_preview_and_history_with_light_controls(editor) -
 
 def test_bottom_tools_keep_preview_when_switching_parameters_or_opening_inspector(editor) -> None:
     window, path = editor
+    window.parameters_right_action.setChecked(False)
     assert not window.work_stack.isVisible()
     assert window.open_image(path)
     assert window.tool_buttons["光线"].isChecked()
     panel = window.adjustment_panel
     exposure = panel.sliders["exposure"]
     brightness = panel.sliders["brightness"]
-    assert exposure.isVisible() and not brightness.isVisible()
+    assert exposure.isVisible() and brightness.isVisible()
     exposure.setValue(6)
 
     click_button(panel, "亮度")
@@ -304,10 +305,107 @@ def test_bottom_tools_keep_preview_when_switching_parameters_or_opening_inspecto
 
     click_button(panel, "应用")
     assert window.document.operations == [preview]
-    assert window.work_stack.currentWidget().widget() is panel
+    assert window.work_stack.currentWidget() is panel
     assert window.history_view.model().rowCount() == 2
     window.undo_action.trigger()
     assert not window.document.operations
     assert window.close_image()
     assert not window.work_stack.isVisible()
     assert not window.tool_buttons["光线"].isChecked()
+
+
+def test_switching_parameter_location_keeps_preview_and_controls(editor) -> None:
+    window, path = editor
+    window.parameters_right_action.setChecked(False)
+    assert window.open_image(path)
+    window.tool_buttons["光线"].click()
+    panel = window.adjustment_panel
+    panel.sliders["exposure"].setValue(7)
+    preview = window._active_preview
+    window._size_workspace_tray(270)
+    window._remember_tray_height()
+    QApplication.processEvents()
+    height = window.workspace.sizes()[1]
+
+    window.parameters_right_action.trigger()
+    QApplication.processEvents()
+    assert window.sidebar_layout.indexOf(window.work_stack) == 0
+    assert window.inspector_tabs.currentIndex() == 0 and window.work_dock.isVisible()
+    assert window.work_stack.currentWidget() is panel
+    assert window._active_preview == preview and panel.sliders["exposure"].value() == 7
+    window.inspector_action.trigger()
+    assert window.inspector_tabs.currentIndex() == 1
+    assert window._active_preview == preview
+
+    window.parameters_right_action.trigger()
+    QApplication.processEvents()
+    assert window.bottom_tools_layout.indexOf(window.work_stack) == 0
+    assert window._active_preview == preview and panel.sliders["exposure"].value() == 7
+    assert panel.sliders["exposure"].isVisible()
+    assert abs(window.workspace.sizes()[1] - height) <= 2
+
+
+def test_wheel_over_parameter_scrolls_only_the_editor(editor) -> None:
+    window, path = editor
+    window.parameters_right_action.setChecked(False)
+    assert window.open_image(path)
+    window.tool_buttons["文字与水印"].click()
+    window._size_workspace_tray(155)
+    QApplication.processEvents()
+    panel = window.text_panel
+    size = next(box for box in panel.findChildren(QSpinBox) if box.accessibleName() == "字号")
+    bar = panel.scroll.verticalScrollBar()
+    bar.setValue(0)
+    assert bar.maximum() >= 75
+    assert panel.apply_button.isVisible() and not panel.scroll.isAncestorOf(panel.apply_button)
+    values = []
+    bar.valueChanged.connect(values.append)
+
+    def wheel(widget, pixels=0, angle=0):
+        point = widget.rect().center()
+        event = QWheelEvent(
+            QPointF(point), QPointF(widget.mapToGlobal(point)), QPoint(0, pixels), QPoint(0, angle),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.ScrollUpdate, False,
+        )
+        QApplication.sendEvent(widget, event)
+
+    size.setFocus()
+    wheel(size.lineEdit(), angle=-120)
+    QTest.qWait(180)
+    assert len(set(values)) > 1 and bar.value() > 0
+    assert size.value() == 48 and panel.font_size.value() == 48
+    assert window._active_preview is None
+    old_scroll = bar.value()
+    wheel(panel.opacity, pixels=-14)
+    assert bar.value() == old_scroll + 14
+    assert panel.opacity.value() == 100
+
+
+def test_three_text_entries_append_and_one_can_be_edited_and_exported(editor, tmp_path) -> None:
+    window, path = editor
+    assert window.open_image(path)
+    window.tool_buttons["文字与水印"].click()
+    panel = window.text_panel
+    for text in ("Title", "Subtitle", "Credit"):
+        click_button(panel, "＋ 新增文字")
+        QTest.keyClicks(panel.text_input, text)
+        click_button(panel, "添加文字")
+
+    before = tuple(window.document.operations)
+    assert [op.params["text"] for op in before] == ["Title", "Subtitle", "Credit"]
+    assert len({(op.params["x_percent"], op.params["y_percent"]) for op in before}) == 3
+    assert panel.text_entries.count() == 4
+    panel.text_entries.setCurrentIndex(2)
+    panel.text_input.setText("Updated subtitle")
+    click_button(panel, "保存修改")
+    after = tuple(window.document.operations)
+    assert after[0] == before[0] and after[2] == before[2]
+    assert after[1].params["text"] == "Updated subtitle"
+    window.undo_action.trigger()
+    assert tuple(window.document.operations) == before
+    window.redo_action.trigger()
+    assert tuple(window.document.operations) == after
+    output = tmp_path / "multiple-texts.png"
+    window.document.save(output)
+    with Image.open(output) as exported:
+        np.testing.assert_array_equal(np.asarray(exported), window.document.render())

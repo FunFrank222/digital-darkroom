@@ -27,12 +27,12 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QSlider,
     QSplitter,
     QStackedWidget,
     QStatusBar,
+    QTabWidget,
     QToolBar,
     QToolButton,
     QUndoView,
@@ -91,6 +91,10 @@ class MainWindow(QMainWindow):
         self.document = ImageDocument()
         self.undo_stack = QUndoStack(self)
         self.settings = QSettings()
+        self._parameters_in_sidebar = False
+        self._history_visible_when_below = False
+        self._bottom_tray_height = self.settings.value("window/parameterTrayHeight", 250, type=int)
+        self._sidebar_width = self.settings.value("window/parameterSidebarWidth", 360, type=int)
         self.tool_buttons: dict[str, QPushButton] = {}
         self._active_preview: EditOperation | None = None
         self._preview_history = PreviewHistory()
@@ -119,6 +123,7 @@ class MainWindow(QMainWindow):
         self._create_workspace()
         self._create_status_bar()
         self._restore_window_state()
+        self._update_workspace_tray()
         self.undo_stack.cleanChanged.connect(self._update_window_title)
         self.undo_stack.indexChanged.connect(self._sync_history_actions)
         QApplication.instance().installEventFilter(self)
@@ -169,6 +174,12 @@ class MainWindow(QMainWindow):
         self.about_action = QAction("关于数字暗房", self)
         self.about_action.triggered.connect(self._show_about)
 
+        self.parameters_right_action = QAction("参数位置：下方", self)
+        self.parameters_right_action.setCheckable(True)
+        self.parameters_right_action.setToolTip("在画布下方和右侧之间切换参数面板")
+        self.inspector_action = QAction("历史与直方图", self)
+        self.inspector_action.triggered.connect(self._show_inspector_history)
+
     def _create_menu_bar(self) -> None:
         file_menu = self.menuBar().addMenu("文件")
         file_menu.addAction(self.open_action)
@@ -210,6 +221,7 @@ class MainWindow(QMainWindow):
         self.filename_label.setObjectName("workspaceFilename")
         self.filename_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         toolbar.addWidget(self.filename_label)
+        toolbar.addAction(self.parameters_right_action)
         export_button = QPushButton("导出")
         export_button.setObjectName("exportButton")
         export_button.setToolTip("另存为…")
@@ -266,7 +278,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(button)
 
         inspector_button = QToolButton()
-        inspector_button.setDefaultAction(self.work_dock.toggleViewAction())
+        inspector_button.setDefaultAction(self.inspector_action)
         layout.addWidget(inspector_button)
         layout.addStretch(1)
         return panel
@@ -276,7 +288,14 @@ class MainWindow(QMainWindow):
         self.work_dock.setObjectName("workspaceInspector")
         self.work_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)
         self.work_dock.setMinimumWidth(230)
-        container = QWidget(self.work_dock)
+        self.inspector_tabs = QTabWidget(self.work_dock)
+        self.inspector_tabs.setObjectName("inspectorTabs")
+        parameter_page = QWidget()
+        self.sidebar_layout = QVBoxLayout(parameter_page)
+        self.sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        self.inspector_tabs.addTab(parameter_page, "参数")
+        self.inspector_tabs.setTabVisible(0, False)
+        container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.addWidget(QLabel("RGB 直方图"))
@@ -287,17 +306,20 @@ class MainWindow(QMainWindow):
         self.history_view.setObjectName("historyList")
         self.history_view.setEmptyLabel("原始图片")
         layout.addWidget(self.history_view, 1)
-        self.work_dock.setWidget(container)
+        self.inspector_tabs.addTab(container, "历史与直方图")
+        self.work_dock.setWidget(self.inspector_tabs)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.work_dock)
         self.view_menu.addSeparator()
-        self.view_menu.addAction(self.work_dock.toggleViewAction())
+        self.view_menu.addAction(self.inspector_action)
+        self.view_menu.addAction(self.parameters_right_action)
+        self.work_dock.visibilityChanged.connect(self._inspector_visibility_changed)
         self.work_dock.hide()
 
     def _create_workspace(self) -> None:
         self.workspace = QSplitter(Qt.Orientation.Vertical)
         self.workspace.setObjectName("workspaceSplitter")
         self.workspace.setChildrenCollapsible(False)
-        self.workspace.setHandleWidth(5)
+        self.workspace.setHandleWidth(11)
 
         canvas = QWidget()
         canvas_layout = QVBoxLayout(canvas)
@@ -313,20 +335,77 @@ class MainWindow(QMainWindow):
 
         tools = QWidget()
         tools.setObjectName("workspaceTools")
-        tool_layout = QVBoxLayout(tools)
-        tool_layout.setContentsMargins(0, 0, 0, 0)
-        tool_layout.setSpacing(0)
+        self.bottom_tools_layout = QVBoxLayout(tools)
+        self.bottom_tools_layout.setContentsMargins(0, 0, 0, 0)
+        self.bottom_tools_layout.setSpacing(0)
         self.work_stack = QStackedWidget()
         self._create_editor_panels()
-        tool_layout.addWidget(self.work_stack)
-        tool_layout.addWidget(self._create_tool_navigation())
+        self.bottom_tools_layout.addWidget(self.work_stack, 1)
+        self.bottom_tools_layout.addWidget(self._create_tool_navigation())
         self.work_stack.hide()
 
         self.workspace.addWidget(canvas)
         self.workspace.addWidget(tools)
         self.workspace.setStretchFactor(0, 1)
         self.workspace.setStretchFactor(1, 0)
+        handle = self.workspace.handle(1)
+        handle.setToolTip("上下拖动调整参数面板高度")
+        grip_layout = QHBoxLayout(handle)
+        grip_layout.setContentsMargins(0, 0, 0, 0)
+        grip_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.parameter_grip = QFrame(handle)
+        self.parameter_grip.setObjectName("parameterGrip")
+        self.parameter_grip.setFixedSize(38, 3)
+        self.parameter_grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        grip_layout.addWidget(self.parameter_grip)
+        self.workspace.splitterMoved.connect(self._remember_tray_height)
+        self.parameters_right_action.toggled.connect(self._place_parameters)
         self.setCentralWidget(self.workspace)
+
+    def _remember_tray_height(self) -> None:
+        if self.document.is_open and not self._parameters_in_sidebar:
+            self._bottom_tray_height = self.workspace.sizes()[1]
+
+    def _show_inspector_history(self) -> None:
+        self.inspector_tabs.setCurrentIndex(1)
+        if self._parameters_in_sidebar:
+            self.work_dock.show()
+        else:
+            self.work_dock.setVisible(self.work_dock.isHidden())
+
+    def _inspector_visibility_changed(self, visible: bool) -> None:
+        if not visible and self.isVisible() and self.work_dock.isHidden() and self._parameters_in_sidebar:
+            self._history_visible_when_below = False
+            self.parameters_right_action.setChecked(False)
+
+    def _place_parameters(self, on_right: bool) -> None:
+        self._parameters_in_sidebar = on_right
+        if on_right:
+            self._history_visible_when_below = not self.work_dock.isHidden()
+            self.sidebar_layout.addWidget(self.work_stack)
+            self.inspector_tabs.setTabVisible(0, True)
+            self.inspector_tabs.setCurrentIndex(0)
+            self.work_dock.setWindowTitle("工作面板")
+            self.work_dock.setMinimumWidth(340)
+            self.work_dock.show()
+            self.resizeDocks([self.work_dock], [self._sidebar_width], Qt.Orientation.Horizontal)
+        else:
+            if self.work_dock.width() >= 340:
+                self._sidebar_width = self.work_dock.width()
+            self.bottom_tools_layout.insertWidget(0, self.work_stack, 1)
+            self.inspector_tabs.setTabVisible(0, False)
+            self.work_dock.setWindowTitle("历史与直方图")
+            self.work_dock.setMinimumWidth(230)
+            self.work_dock.setVisible(self._history_visible_when_below)
+        self.parameters_right_action.setText("参数位置：右侧" if on_right else "参数位置：下方")
+        self._update_workspace_tray()
+
+    def _update_workspace_tray(self) -> None:
+        enabled = self.document.is_open and not self._parameters_in_sidebar
+        self.work_stack.setVisible(self.document.is_open)
+        self.workspace.handle(1).setEnabled(enabled)
+        self.parameter_grip.setVisible(enabled)
+        self._size_workspace_tray(self._bottom_tray_height if enabled else 0)
 
     def _create_editor_panels(self) -> None:
 
@@ -377,14 +456,7 @@ class MainWindow(QMainWindow):
             ("advanced", self.advanced_panel),
             ("geometry", self.geometry_panel),
         ):
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
-            scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            panel.setMaximumWidth(740)
-            scroll.setWidget(panel)
-            self.panel_indexes[name] = self.work_stack.addWidget(scroll)
+            self.panel_indexes[name] = self.work_stack.addWidget(panel)
         for slider in self.work_stack.findChildren(QSlider):
             slider.sliderPressed.connect(self._preview_history.begin_gesture)
             slider.sliderReleased.connect(self._preview_history.end_gesture)
@@ -436,8 +508,8 @@ class MainWindow(QMainWindow):
         self.undo_stack.setClean()
         self._task_token += 1
         self.work_stack.setEnabled(True)
-        self._reset_tool_panels()
         self.text_panel.set_text_entries(self.document.operations)
+        self._reset_tool_panels()
         self._preview_history.reset()
         self._pending_preview = False
         self._active_preview = None
@@ -448,8 +520,9 @@ class MainWindow(QMainWindow):
         if not was_open:
             self.work_stack.setCurrentIndex(self.panel_indexes["adjust"])
             self.tool_buttons["光线"].setChecked(True)
-            self.work_stack.show()
-            self._size_workspace_tray(195)
+            if self._parameters_in_sidebar:
+                self.inspector_tabs.setCurrentIndex(0)
+            self._update_workspace_tray()
         assert self.document.source_path is not None
         self.settings.setValue("files/lastDirectory", str(self.document.source_path.parent))
         self.file_status.setText(str(self.document.source_path))
@@ -501,15 +574,14 @@ class MainWindow(QMainWindow):
         self.undo_stack.clear()
         self.image_view.clear_image()
         self.histogram.clear()
-        self._reset_tool_panels()
         self.text_panel.set_text_entries(self.document.operations)
+        self._reset_tool_panels()
         self._preview_history.reset()
         self._pending_preview = False
         self._active_preview = None
         self._overlay_placement = None
         self._detected_faces = []
-        self.work_stack.hide()
-        self._size_workspace_tray(0)
+        self._update_workspace_tray()
         self.tool_group.setExclusive(False)
         if checked := self.tool_group.checkedButton():
             checked.setChecked(False)
@@ -700,16 +772,18 @@ class MainWindow(QMainWindow):
             return
         if self.work_stack.currentIndex() != self.panel_indexes["adjust"]:
             self._show_work_panel("adjust", "光线")
+        if self._parameters_in_sidebar:
+            self.inspector_tabs.setCurrentIndex(0)
         self.adjustment_panel.show_curve()
-        if self.workspace.sizes()[1] < 335:
+        if not self._parameters_in_sidebar and self.workspace.sizes()[1] < 335:
             self._size_workspace_tray(335)
         curve_editor = self.adjustment_panel.curve_editor
-        self.work_stack.currentWidget().ensureWidgetVisible(curve_editor)
+        self.adjustment_panel.scroll.ensureWidgetVisible(curve_editor)
         curve_editor.setFocus()
 
     def _size_workspace_tray(self, preferred_height: int) -> None:
         height = self.workspace.height()
-        tray_height = min(preferred_height, height // 2)
+        tray_height = min(preferred_height, max(0, height - 160))
         self.workspace.setSizes([height - tray_height, tray_height])
 
     def _discard_preview(self) -> None:
@@ -757,6 +831,17 @@ class MainWindow(QMainWindow):
             self.undo_stack.redo()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if (
+            event.type() == QEvent.Type.Wheel
+            and isinstance(watched, QWidget)
+            and watched.window() is self
+            and self.work_stack.isAncestorOf(watched)
+        ):
+            panel = self.work_stack.currentWidget()
+            if panel is self.advanced_panel:
+                panel = self.advanced_panel.tabs.currentWidget()
+            panel.scroll.wheelEvent(event)
+            return True
         # Focused line edits and spin boxes otherwise consume the image shortcuts.
         if (
             event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
@@ -778,6 +863,7 @@ class MainWindow(QMainWindow):
         if index is None:
             self.text_panel.reset_values(emit=False)
             self._discard_preview()
+            self.text_panel.text_input.setFocus()
         else:
             operation = self.document.operations[index]
             self.text_panel.load_values(operation.params)
@@ -789,10 +875,12 @@ class MainWindow(QMainWindow):
         if index is None:
             self._push_operation(operation)
         elif self.document.operations[index] == operation:
+            self.text_panel.reset_values(emit=False)
             self._discard_preview()
         else:
             command = ReplaceOperationCommand(self.document, index, operation, self._on_pipeline_changed)
             self.undo_stack.push(command)
+        self.text_panel.text_input.setFocus()
 
     def _refresh_watermark_preview(self) -> None:
         if self._active_preview is not None and self._active_preview.kind == "watermark":
@@ -842,8 +930,8 @@ class MainWindow(QMainWindow):
         pixels = self.document.render()
         self._active_preview = None
         self._overlay_placement = None
-        self.text_panel.reset_values(emit=False)
         self.text_panel.set_text_entries(self.document.operations)
+        self.text_panel.reset_values(emit=False)
         self.geometry_panel.reset_values(emit=False)
         self._detected_faces = []
         self.advanced_panel.set_face_count(0)
@@ -857,6 +945,8 @@ class MainWindow(QMainWindow):
         self._reset_tool_panels()
         self._discard_preview()
         self.work_stack.setCurrentIndex(self.panel_indexes[panel])
+        if self._parameters_in_sidebar:
+            self.inspector_tabs.setCurrentIndex(0)
         if panel == "advanced":
             self.advanced_panel.set_face_count(len(self._detected_faces))
         for label, button in self.tool_buttons.items():
@@ -978,6 +1068,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geometry)
         if state:
             self.restoreState(state)
+        self.parameters_right_action.setChecked(
+            self.settings.value("window/parametersOnRight", False, type=bool)
+        )
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         if not self._confirm_discard_changes():
@@ -985,4 +1078,9 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("window/bottomToolsGeometry", self.saveGeometry())
         self.settings.setValue("window/bottomToolsState", self.saveState())
+        self.settings.setValue("window/parametersOnRight", self._parameters_in_sidebar)
+        self.settings.setValue("window/parameterTrayHeight", self._bottom_tray_height)
+        if self._parameters_in_sidebar:
+            self._sidebar_width = self.work_dock.width()
+        self.settings.setValue("window/parameterSidebarWidth", self._sidebar_width)
         event.accept()

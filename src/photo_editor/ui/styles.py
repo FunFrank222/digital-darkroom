@@ -69,10 +69,18 @@ QWidget#workspaceTools {
     background: #1b1c21;
 }
 QSplitter#workspaceSplitter::handle:vertical {
-    background: #34353d;
+    background: #23242b;
 }
 QSplitter#workspaceSplitter::handle:vertical:hover {
-    background: #73649b;
+    background: #373246;
+}
+QFrame#parameterGrip {
+    background: #9486b6;
+    border-radius: 1px;
+}
+QWidget#panelFooter {
+    background: #1b1c21;
+    border-top: 1px solid #34353d;
 }
 QToolButton {
     background: transparent;
@@ -120,6 +128,11 @@ QPushButton#toolCategory, QPushButton#parameterChoice {
 QPushButton#parameterChoice {
     background: #2a2b32;
     border-color: #34353d;
+    padding: 5px 7px;
+}
+QPushButton#newTextButton {
+    color: #d9ceff;
+    border-color: #73649b;
 }
 QPushButton#toolCategory:hover, QPushButton#parameterChoice:hover {
     color: #f5f5f8;
@@ -245,6 +258,9 @@ QLineEdit:focus, QComboBox:focus {
 QComboBox::drop-down {
     border: none;
     width: 24px;
+}
+QComboBox#textEntries:disabled {
+    color: #82838f;
 }
 QComboBox QAbstractItemView {
     background: #23242b;
