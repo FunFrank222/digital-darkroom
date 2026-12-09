@@ -31,6 +31,7 @@ class ImageDocument:
     operations: list[EditOperation] = field(default_factory=list, repr=False)
     export_path: Path | None = None
     _render_cache: np.ndarray | None = field(default=None, init=False, repr=False)
+    _rendered_count: int = field(default=0, init=False, repr=False)
 
     @property
     def is_open(self) -> bool:
@@ -89,7 +90,6 @@ class ImageDocument:
         if not self.is_open:
             raise RuntimeError("没有已打开的图片。")
         self.operations.append(operation)
-        self._render_cache = None
 
     def remove_last_operation(self) -> EditOperation:
         if not self.operations:
@@ -116,11 +116,13 @@ class ImageDocument:
             for index, operation in enumerate(self.operations):
                 result = apply_operation(result, preview if index == replace_index else operation)
             return result.copy()
-        if self._render_cache is None:
-            result = self.source_pixels
-            for operation in self.operations:
+        start = 0 if self._render_cache is None else self._rendered_count
+        if self._render_cache is None or start < len(self.operations):
+            result = self.source_pixels if self._render_cache is None else self._render_cache
+            for operation in self.operations[start:]:
                 result = apply_operation(result, operation)
             self._render_cache = result.copy()
+            self._rendered_count = len(self.operations)
         result = self._render_cache
         if preview is not None:
             result = apply_operation(result, preview)

@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 from photo_editor.advanced.dehaze import dehaze
-from photo_editor.advanced.face import FaceDetector, beautify_faces, draw_face_boxes
+from photo_editor.advanced.face import FaceDetector, auto_beauty_params, beautify_faces, draw_face_boxes
 from photo_editor.advanced.watermark import add_watermark
 from photo_editor.operations.basic import EditOperation, apply_operation
 
@@ -113,3 +113,15 @@ def test_beauty_brightening_fades_before_reaching_face_edge():
     assert result[80, 80, 0] > result[35, 80, 0] > result[30, 80, 0]
     assert result[30, 80, 0] == pixels[30, 80, 0]
     np.testing.assert_array_equal(result[:, :, 3], pixels[:, :, 3])
+
+def test_auto_beauty_adapts_to_light_face_size_and_skin_color():
+    box = [[10, 10, 100, 100]]
+    dark = np.full((120, 120, 3), (120, 75, 55), dtype=np.uint8)
+    bright = np.full((120, 120, 3), (240, 200, 170), dtype=np.uint8)
+    grayscale = np.full_like(dark, 85)
+    dark_params = auto_beauty_params(dark, box)
+    bright_params = auto_beauty_params(bright, box)
+    assert dark_params["brighten"] > bright_params["brighten"] == 0
+    assert dark_params["whiten"] > auto_beauty_params(grayscale, box)["whiten"] == 0
+    assert dark_params["smooth"] > auto_beauty_params(dark, [[10, 10, 24, 24]])["smooth"]
+    assert dark_params["slim"] == dark_params["enlarge_eyes"] == 0

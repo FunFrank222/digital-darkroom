@@ -618,6 +618,7 @@ class AdvancedPanel(QWidget):
     apply_requested = Signal(object)
     cancel_requested = Signal()
     detect_requested = Signal()
+    auto_beauty_requested = Signal()
     beauty_preview_requested = Signal(object)
     beauty_apply_requested = Signal(object)
     watermark_changed = Signal()
@@ -734,8 +735,13 @@ class AdvancedPanel(QWidget):
         grid = QGridLayout()
         self.beauty_smooth = _add_slider(grid, 0, "磨皮强度", 0, 100, 55, suffix="%")
         self.beauty_brighten = _add_slider(grid, 1, "面部提亮", -20, 30, 8)
+        self.beauty_whiten = _add_slider(grid, 2, "自然美白", 0, 100, 0, suffix="%")
+        self.beauty_slim = _add_slider(grid, 3, "瘦脸", 0, 100, 0, suffix="%")
+        self.beauty_eyes = _add_slider(grid, 4, "大眼", 0, 100, 0, suffix="%")
         layout.addLayout(grid)
         layout.addStretch(1)
+        self.auto_beauty_button = QPushButton("自动美颜")
+        self.auto_beauty_button.clicked.connect(self.auto_beauty_requested)
         preview = QPushButton("预览人脸美颜")
         preview.clicked.connect(lambda: self.beauty_preview_requested.emit(self.beauty_params()))
         apply_button = QPushButton("应用人脸美颜")
@@ -744,6 +750,7 @@ class AdvancedPanel(QWidget):
         cancel = QPushButton("取消预览")
         cancel.setObjectName("secondaryButton")
         cancel.clicked.connect(self.cancel_requested)
+        page.actions.addWidget(self.auto_beauty_button)
         page.actions.addWidget(preview)
         page.actions.addStretch(1)
         page.actions.addWidget(cancel)
@@ -785,6 +792,9 @@ class AdvancedPanel(QWidget):
         return {
             "smooth": self.beauty_smooth.value(),
             "brighten": self.beauty_brighten.value(),
+            "whiten": self.beauty_whiten.value(),
+            "slim": self.beauty_slim.value(),
+            "enlarge_eyes": self.beauty_eyes.value(),
         }
 
     def set_face_count(self, count: int) -> None:
@@ -825,6 +835,9 @@ class AdvancedPanel(QWidget):
             elif kind == "beauty" and params:
                 self.beauty_smooth.setValue(params["smooth"])
                 self.beauty_brighten.setValue(params["brighten"])
+                self.beauty_whiten.setValue(params.get("whiten", 0))
+                self.beauty_slim.setValue(params.get("slim", 0))
+                self.beauty_eyes.setValue(params.get("enlarge_eyes", 0))
 
 
 class GeometryPanel(EditorPanel):

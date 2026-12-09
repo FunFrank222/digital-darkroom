@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
-from photo_editor.advanced.face import FaceDetector, draw_face_boxes
+from photo_editor.advanced.face import FaceDetector, auto_beauty_params, draw_face_boxes
 from photo_editor.operations.basic import EditOperation, apply_operation
 from photo_editor.ui.adjustment_panel import (
     AdjustmentPanel,
@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self._overlay_placement: OverlayPlacement | None = None
         self._rotation_channels = 0
         self._detected_faces: list[list[int]] = []
+        self._detected_eyes: list[list[tuple[float, float]]] = []
         self.thread_pool = QThreadPool.globalInstance()
         self._task_token = 0
         # Keep QRunnable and its signal object alive until the queued UI callback runs.
@@ -437,6 +438,7 @@ class MainWindow(QMainWindow):
         self.advanced_panel.watermark_changed.connect(self._refresh_watermark_preview)
         self.advanced_panel.tabs.currentChanged.connect(self._on_advanced_tab_changed)
         self.advanced_panel.detect_requested.connect(self.detect_faces)
+        self.advanced_panel.auto_beauty_requested.connect(self.preview_auto_beauty)
         self.advanced_panel.beauty_preview_requested.connect(self.preview_face_beauty)
         self.advanced_panel.beauty_apply_requested.connect(self.apply_face_beauty)
 
@@ -515,6 +517,7 @@ class MainWindow(QMainWindow):
         self._active_preview = None
         self._overlay_placement = None
         self._detected_faces = []
+        self._detected_eyes = []
         self.image_view.set_image(pixels, reset_view=True)
         self.histogram.set_image(pixels)
         if not was_open:
@@ -581,6 +584,7 @@ class MainWindow(QMainWindow):
         self._active_preview = None
         self._overlay_placement = None
         self._detected_faces = []
+        self._detected_eyes = []
         self._update_workspace_tray()
         self.tool_group.setExclusive(False)
         if checked := self.tool_group.checkedButton():
@@ -649,20 +653,41 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def detect_faces(self) -> None:
+    def preview_auto_beauty(self) -> None:
+        if self._detected_faces:
+            self._show_auto_beauty_preview()
+        else:
+            self.detect_faces(auto_beauty=True)
+
+    def _show_auto_beauty_preview(self) -> None:
+        base = self.document.render()
+        params = auto_beauty_params(base, self._detected_faces)
+        self.advanced_panel.load_preview_values("beauty", params)
+        self.preview_face_beauty(params, base=base)
+
+    def detect_faces(self, *, auto_beauty: bool = False) -> None:
         if not self.document.is_open:
             return
         pixels = self.document.render()
         started = perf_counter()
         self._start_image_task(
             "正在检测人脸…",
-            lambda: FaceDetector().detect(pixels),
-            lambda boxes: self._finish_face_detection(boxes, started),
+            lambda: FaceDetector().detect_with_eyes(pixels),
+            lambda faces: self._finish_face_detection(faces, started, auto_beauty=auto_beauty),
+            preview=auto_beauty,
         )
 
-    def _finish_face_detection(self, boxes: list[list[int]], started: float) -> None:
+    def _finish_face_detection(
+        self, faces: list[tuple[list[int], list[tuple[float, float]]]], started: float,
+        *, auto_beauty: bool = False,
+    ) -> None:
+        boxes = [box for box, _ in faces]
         self._detected_faces = boxes
+        self._detected_eyes = [eyes for _, eyes in faces]
         self.advanced_panel.set_face_count(len(boxes))
+        if boxes and auto_beauty:
+            self._show_auto_beauty_preview()
+            return
         pixels = self.document.render()
         elapsed_ms = (perf_counter() - started) * 1000
         if boxes:
@@ -676,10 +701,11 @@ class MainWindow(QMainWindow):
             self._discard_preview()
             self.statusBar().showMessage(f"未检测到人脸，用时 {elapsed_ms:.0f} ms", 4000)
 
-    def preview_face_beauty(self, params: dict[str, int]) -> None:
+    def preview_face_beauty(self, params: dict[str, int], *, base=None) -> None:
         operation = self._beauty_operation(params)
         if operation is not None:
-            base = self.document.render()
+            if base is None:
+                base = self.document.render()
             self._start_image_task(
                 "正在预览人脸美颜…",
                 lambda: apply_operation(base, operation),
@@ -697,7 +723,11 @@ class MainWindow(QMainWindow):
             self.detect_faces()
             self.statusBar().showMessage("请等待人脸检测完成后再次点击美颜", 4000)
             return None
-        operation_params = {"boxes": [box.copy() for box in self._detected_faces], **params}
+        operation_params = {
+            "boxes": [box.copy() for box in self._detected_faces],
+            "eyes": [eyes.copy() for eyes in self._detected_eyes],
+            **params,
+        }
         return EditOperation(
             "beauty",
             f"人脸美颜 {len(self._detected_faces)} 人",
@@ -934,6 +964,7 @@ class MainWindow(QMainWindow):
         self.text_panel.reset_values(emit=False)
         self.geometry_panel.reset_values(emit=False)
         self._detected_faces = []
+        self._detected_eyes = []
         self.advanced_panel.set_face_count(0)
         self.image_view.set_image(pixels)
         self.histogram.set_image(pixels)
