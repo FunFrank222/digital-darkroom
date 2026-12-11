@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from photo_editor.advanced.watermark import add_export_footer
 from photo_editor.operations.basic import EditOperation, apply_operation
 
 
@@ -128,13 +129,18 @@ class ImageDocument:
             result = apply_operation(result, preview)
         return result.copy()
 
-    def save(self, path: str | Path, jpeg_quality: int = 95) -> Path:
+    def save(
+        self, path: str | Path, jpeg_quality: int = 95, *,
+        footer: tuple[str, str] | None = None,
+    ) -> Path:
         output_path = Path(path)
         suffix = output_path.suffix.lower()
         if suffix not in SUPPORTED_EXTENSIONS:
             raise ValueError(f"暂不支持导出 {suffix or '无扩展名'} 格式。")
 
         pixels = self.render()
+        if footer is not None:
+            pixels = add_export_footer(pixels, *footer)
         if pixels.ndim == 3 and pixels.shape[2] == 4:
             conversion = (
                 cv2.COLOR_RGBA2BGR

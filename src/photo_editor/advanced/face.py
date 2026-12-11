@@ -66,7 +66,7 @@ class FaceDetector:
         return [box for box, _ in self.detect_with_eyes(pixels)]
 
     def detect_with_eyes(
-        self, pixels: np.ndarray
+        self, pixels: np.ndarray, *, include_mouth: bool = False
     ) -> list[tuple[list[int], list[tuple[float, float]]]]:
         if pixels.ndim == 2:
             bgr = cv2.cvtColor(pixels, cv2.COLOR_GRAY2BGR)
@@ -111,7 +111,7 @@ class FaceDetector:
                     scores.append(float(face[-1]))
                     eyes.append([
                         (float(face[i]) * scale_x, float(face[i + 1]) * scale_y)
-                        for i in (4, 6)
+                        for i in ((4, 6, 10, 12) if include_mouth else (4, 6))
                     ] if len(face) >= 15 else [])
 
         if not boxes:
@@ -186,11 +186,19 @@ def beautify_faces(
     whiten: int = 0,
     slim: int = 0,
     enlarge_eyes: int = 0,
+    under_eye: int = 0,
+    even_tone: int = 0,
+    eye_detail: int = 0,
+    lip_color: int = 0,
+    mouths: list[list[tuple[float, float]]] | None = None,
     eyes: list[list[tuple[float, float]]] | None = None,
 ) -> np.ndarray:
     """Apply feathered smoothing and lightening only inside face boxes."""
 
-    if not boxes or (smooth <= 0 and not (brighten or whiten or slim or enlarge_eyes)):
+    if not boxes or not any((
+        smooth > 0, brighten, whiten, slim, enlarge_eyes, under_eye,
+        even_tone, eye_detail, lip_color,
+    )):
         return pixels.copy()
     alpha = None
     if pixels.ndim == 2:
@@ -204,6 +212,7 @@ def beautify_faces(
     height, width = color.shape[:2]
     face_regions = []
     face_eyes = []
+    face_mouths = []
     for index, (x, y, box_width, box_height) in enumerate(boxes):
         left = max(0, int(x))
         top = max(0, int(y))
@@ -213,6 +222,7 @@ def beautify_faces(
             continue
         face_regions.append((left, top, right, bottom))
         face_eyes.append(eyes[index] if eyes and index < len(eyes) else [])
+        face_mouths.append(mouths[index] if mouths and index < len(mouths) else [])
     if not face_regions:
         return pixels.copy()
 
@@ -255,7 +265,7 @@ def beautify_faces(
     tone = float(np.clip(brighten, -30, 30)) / 100.0
     luminance = cv2.cvtColor(enhanced, cv2.COLOR_RGB2GRAY) / 255.0
     enhanced += (tone * 255.0 * luminance * (1 - luminance))[:, :, None]
-    if whiten > 0:
+    if whiten > 0 or even_tone > 0:
         # Prefer warm skin tones and fade the change on neutral or strongly colored details.
         ycrcb = cv2.cvtColor(patch, cv2.COLOR_RGB2YCrCb).astype(np.float32)
         cr, cb = ycrcb[:, :, 1], ycrcb[:, :, 2]
@@ -263,9 +273,40 @@ def beautify_faces(
         skin *= np.clip((185 - cr) / 20, 0, 1) * np.clip((cb - 65) / 20, 0, 1)
         strength = (np.clip(whiten, 0, 100) / 100) * skin * luminance * (1 - luminance)
         enhanced += strength[:, :, None] * (90 + 0.12 * (luminance[:, :, None] * 255 - enhanced))
+        if even_tone > 0:
+            # Blend only chroma toward a local average of nearby skin pixels.
+            weight = skin * mask[:, :, 0]
+            sigma = max(1.0, min(min(r - l, b - t) for l, t, r, b in face_regions) * 0.035)
+            total = cv2.GaussianBlur(weight, (0, 0), sigma)
+            chroma = ycrcb[:, :, 1:] - 128
+            local = cv2.GaussianBlur(chroma * weight[:, :, None], (0, 0), sigma)
+            delta = local / np.maximum(total[:, :, None], 1e-5) - chroma
+            cr_delta, cb_delta = np.moveaxis(np.clip(delta, -14, 14), 2, 0)
+            rgb_delta = np.stack((1.403 * cr_delta, -0.714 * cr_delta - 0.344 * cb_delta, 1.773 * cb_delta), axis=2)
+            enhanced += rgb_delta * (np.clip(even_tone, 0, 100) / 100 * skin)[:, :, None]
     blended = patch.astype(np.float32) * (1.0 - mask) + np.clip(enhanced, 0, 255) * mask
     result = color.copy()
     result[y0:y1, x0:x1] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
+    if eye_detail > 0 or lip_color > 0:
+        for (left, top, right, bottom), landmarks, mouth in zip(face_regions, face_eyes, face_mouths):
+            region = result[top:bottom, left:right]
+            if eye_detail > 0 and len(landmarks) == 2:
+                distance = float(np.linalg.norm(np.subtract(*landmarks)))
+                for x, y in landmarks:
+                    _adjust_feature(region, x - left, y - top, distance * 0.38, distance * 0.23, eye_detail)
+            if lip_color > 0 and len(mouth) == 2:
+                (x_a, y_a), (x_b, y_b) = mouth
+                distance = float(np.linalg.norm(np.subtract(*mouth)))
+                _adjust_feature(
+                    region, (x_a + x_b) / 2 - left, (y_a + y_b) / 2 - top,
+                    distance * 0.60, distance * 0.24, lip_color, lips=True,
+                    angle=float(np.arctan2(y_b - y_a, x_b - x_a)),
+                )
+    if under_eye > 0:
+        strength = float(np.clip(under_eye, 0, 100)) / 100
+        for (left, top, right, bottom), landmarks in zip(face_regions, face_eyes):
+            if len(landmarks) == 2:
+                _soften_under_eye_shadows(result[top:bottom, left:right], left, top, landmarks, strength)
     if slim > 0 or enlarge_eyes > 0:
         for (left, top, right, bottom), landmarks in zip(face_regions, face_eyes):
             region = result[top:bottom, left:right]
@@ -300,3 +341,56 @@ def _reshape_face(
             map_x -= strength * weight * dx
             map_y -= strength * weight * dy
     return cv2.remap(patch, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+def _soften_under_eye_shadows(
+    patch: np.ndarray, left: int, top: int, eyes: list[tuple[float, float]], strength: float,
+) -> None:
+    distance = float(np.hypot(eyes[0][0] - eyes[1][0], eyes[0][1] - eyes[1][1]))
+    if not np.isfinite(distance) or distance < 8:
+        return
+    radius_x, radius_y = distance * 0.30, distance * 0.09
+    height, width = patch.shape[:2]
+    for eye_x, eye_y in eyes:
+        cx, cy = eye_x - left, eye_y - top + distance * 0.16
+        x0, x1 = max(0, int(cx - radius_x)), min(width, int(cx + radius_x) + 1)
+        y0, y1 = max(0, int(cy - radius_y)), min(height, int(cy + radius_y) + 1)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        x = (np.arange(x0, x1) - cx) / radius_x
+        y = (np.arange(y0, y1) - cy) / radius_y
+        weight = np.clip(1 - x[None, :] ** 2 - y[:, None] ** 2, 0, 1) ** 2
+        region = patch[y0:y1, x0:x1]
+        light = cv2.cvtColor(region, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        lift = 18 * strength * weight * np.clip((190 - light) / 100, 0, 1)
+        region[:] = np.clip(np.rint(region + lift[:, :, None]), 0, 255).astype(np.uint8)
+
+def _adjust_feature(
+    patch: np.ndarray, cx: float, cy: float, rx: float, ry: float,
+    strength: int, *, lips: bool = False, angle: float = 0.0,
+) -> None:
+    if not np.isfinite([cx, cy, rx, ry]).all() or min(rx, ry) < 1:
+        return
+    extent = max(rx, ry)
+    height, width = patch.shape[:2]
+    x0, x1 = max(0, int(cx - extent)), min(width, int(cx + extent) + 1)
+    y0, y1 = max(0, int(cy - extent)), min(height, int(cy + extent) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return
+    x = np.arange(x0, x1, dtype=np.float32)[None, :] - cx
+    y = np.arange(y0, y1, dtype=np.float32)[:, None] - cy
+    cosine, sine = np.cos(angle), np.sin(angle)
+    weight = np.clip(1 - ((cosine * x + sine * y) / rx)**2 - ((cosine * y - sine * x) / ry)**2, 0, 1)**2
+    weight *= float(np.clip(strength, 0, 100)) / 100
+    region = patch[y0:y1, x0:x1]
+    color = region.astype(np.float32)
+    light = cv2.cvtColor(color, cv2.COLOR_RGB2GRAY)
+    if lips:
+        red, green, blue = cv2.split(color)
+        # Prefer existing rosy tones, excluding neutral teeth and dark mouth interiors.
+        weight *= np.clip((red - green - 12) / 25, 0, 1) * np.clip((blue - green + 12) / 20, 0, 1)
+        weight *= np.clip((light - 35) / 60, 0, 1)
+        delta = 0.55 * (color - light[:, :, None])
+    else:
+        blurred = cv2.GaussianBlur(light, (0, 0), 0.9)
+        delta = np.clip(light - blurred, -18, 18)[:, :, None] * 0.85
+    region[:] = np.clip(np.rint(color + weight[:, :, None] * delta), 0, 255).astype(np.uint8)

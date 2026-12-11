@@ -138,3 +138,30 @@ def add_watermark(
         result = result[:, :, :3]
     return np.ascontiguousarray(result)
 
+
+def add_export_footer(pixels: np.ndarray, title: str, caption: str = "") -> np.ndarray:
+    """Append a white caption strip without covering the photograph."""
+    photo = Image.fromarray(pixels).convert("RGBA" if pixels.ndim == 3 and pixels.shape[2] == 4 else "RGB")
+    width, height = photo.size
+    strip = max(24, round(width * 0.105))
+    result = Image.new(photo.mode, (width, height + strip), "white")
+    result.paste(photo, (0, 0))
+    draw = ImageDraw.Draw(result)
+    margin = max(1, round(width * 0.035))
+    draw.rectangle((0, height, width - 1, height + max(1, strip // 25) - 1), fill="#252525")
+    if width < 12:
+        return np.asarray(result).copy()
+
+    for text, side, limit, size in (
+        (title, "l", width * (0.53 if caption else 0.91), 0.033),
+        (caption, "r", width * (0.35 if title else 0.91), 0.021),
+    ):
+        font = _load_text_font(max(8, round(width * size)))
+        text = " ".join(text.split())
+        if draw.textlength(text, font=font) > limit:
+            while text and draw.textlength(text + "…", font=font) > limit:
+                text = text[:-1]
+            text = text + "…" if text else ""
+        x = margin if side == "l" else width - margin
+        draw.text((x, height + strip / 2), text, fill="#252525", font=font, anchor=side + "m")
+    return np.asarray(result).copy()

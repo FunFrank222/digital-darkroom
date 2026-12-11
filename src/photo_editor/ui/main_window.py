@@ -14,16 +14,22 @@ from PySide6.QtGui import (
     QDropEvent,
     QKeySequence,
     QPainter,
+    QPixmap,
     QUndoStack,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QDockWidget,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -40,6 +46,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from photo_editor.advanced.watermark import add_export_footer
+from photo_editor.ui.image_view import array_to_qimage
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
 from photo_editor.advanced.face import FaceDetector, auto_beauty_params, draw_face_boxes
 from photo_editor.operations.basic import EditOperation, apply_operation
@@ -102,7 +110,7 @@ class MainWindow(QMainWindow):
         self._overlay_placement: OverlayPlacement | None = None
         self._rotation_channels = 0
         self._detected_faces: list[list[int]] = []
-        self._detected_eyes: list[list[tuple[float, float]]] = []
+        self._detected_landmarks: list[list[tuple[float, float]]] = []
         self.thread_pool = QThreadPool.globalInstance()
         self._task_token = 0
         # Keep QRunnable and its signal object alive until the queued UI callback runs.
@@ -136,6 +144,10 @@ class MainWindow(QMainWindow):
         self.open_action.setStatusTip("打开一张待处理图片")
         self.open_action.triggered.connect(self.open_image_dialog)
 
+        self._export_footer = ("数字暗房", "")
+        self._export_footer_enabled = False
+        self.export_footer_action = QAction("导出水印设置与预览…", self)
+        self.export_footer_action.triggered.connect(self.configure_export_footer)
         self.save_as_action = QAction("另存为…", self)
         self.save_as_action.setShortcut(QKeySequence.StandardKey.Save)
         self.save_as_action.triggered.connect(self.save_image_as)
@@ -185,6 +197,7 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu("文件")
         file_menu.addAction(self.open_action)
         file_menu.addAction(self.save_as_action)
+        file_menu.addAction(self.export_footer_action)
         file_menu.addAction(self.close_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
@@ -517,7 +530,7 @@ class MainWindow(QMainWindow):
         self._active_preview = None
         self._overlay_placement = None
         self._detected_faces = []
-        self._detected_eyes = []
+        self._detected_landmarks = []
         self.image_view.set_image(pixels, reset_view=True)
         self.histogram.set_image(pixels)
         if not was_open:
@@ -535,6 +548,47 @@ class MainWindow(QMainWindow):
         self._update_window_title()
         self._sync_actions()
         return True
+
+    def configure_export_footer(self) -> None:
+        if not self.document.is_open:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("导出水印设置与预览")
+        layout = QVBoxLayout(dialog)
+        enabled = QCheckBox("另存为时自动添加底栏水印")
+        enabled.setChecked(self._export_footer_enabled)
+        layout.addWidget(enabled)
+        fields = QFormLayout()
+        title = QLineEdit(self._export_footer[0])
+        caption = QLineEdit(self._export_footer[1])
+        for field in (title, caption):
+            field.setMaxLength(80)
+        fields.addRow("左侧署名", title)
+        fields.addRow("右侧说明", caption)
+        layout.addLayout(fields)
+        preview = QLabel()
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(preview)
+        pixels = self.document.render()
+
+        def update_preview() -> None:
+            image = add_export_footer(pixels, title.text(), caption.text()) if enabled.isChecked() else pixels
+            pixmap = QPixmap.fromImage(array_to_qimage(image))
+            preview.setPixmap(pixmap.scaled(
+                620, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            ))
+
+        enabled.toggled.connect(update_preview)
+        title.textChanged.connect(update_preview)
+        caption.textChanged.connect(update_preview)
+        update_preview()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._export_footer_enabled = enabled.isChecked()
+            self._export_footer = (title.text(), caption.text())
 
     def save_image_as(self) -> bool:
         if not self.document.is_open:
@@ -555,7 +609,9 @@ class MainWindow(QMainWindow):
         if not output.suffix:
             output = output.with_suffix(".png")
         try:
-            saved_path = self.document.save(output)
+            saved_path = self.document.save(
+                output, footer=self._export_footer if self._export_footer_enabled else None
+            )
         except (OSError, ValueError) as exc:
             LOGGER.warning("Could not save image %s: %s", output, exc)
             QMessageBox.warning(self, "无法保存图片", str(exc))
@@ -584,7 +640,7 @@ class MainWindow(QMainWindow):
         self._active_preview = None
         self._overlay_placement = None
         self._detected_faces = []
-        self._detected_eyes = []
+        self._detected_landmarks = []
         self._update_workspace_tray()
         self.tool_group.setExclusive(False)
         if checked := self.tool_group.checkedButton():
@@ -672,7 +728,7 @@ class MainWindow(QMainWindow):
         started = perf_counter()
         self._start_image_task(
             "正在检测人脸…",
-            lambda: FaceDetector().detect_with_eyes(pixels),
+            lambda: FaceDetector().detect_with_eyes(pixels, include_mouth=True),
             lambda faces: self._finish_face_detection(faces, started, auto_beauty=auto_beauty),
             preview=auto_beauty,
         )
@@ -683,7 +739,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         boxes = [box for box, _ in faces]
         self._detected_faces = boxes
-        self._detected_eyes = [eyes for _, eyes in faces]
+        self._detected_landmarks = [points for _, points in faces]
         self.advanced_panel.set_face_count(len(boxes))
         if boxes and auto_beauty:
             self._show_auto_beauty_preview()
@@ -725,7 +781,8 @@ class MainWindow(QMainWindow):
             return None
         operation_params = {
             "boxes": [box.copy() for box in self._detected_faces],
-            "eyes": [eyes.copy() for eyes in self._detected_eyes],
+            "eyes": [points[:2] for points in self._detected_landmarks],
+            "mouths": [points[2:] for points in self._detected_landmarks],
             **params,
         }
         return EditOperation(
@@ -964,7 +1021,7 @@ class MainWindow(QMainWindow):
         self.text_panel.reset_values(emit=False)
         self.geometry_panel.reset_values(emit=False)
         self._detected_faces = []
-        self._detected_eyes = []
+        self._detected_landmarks = []
         self.advanced_panel.set_face_count(0)
         self.image_view.set_image(pixels)
         self.histogram.set_image(pixels)
@@ -1024,6 +1081,7 @@ class MainWindow(QMainWindow):
         enabled = self.document.is_open
         for action in (
             self.save_as_action,
+            self.export_footer_action,
             self.close_action,
             self.fit_action,
             self.curves_action,

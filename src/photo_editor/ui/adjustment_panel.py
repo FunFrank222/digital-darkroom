@@ -738,6 +738,10 @@ class AdvancedPanel(QWidget):
         self.beauty_whiten = _add_slider(grid, 2, "自然美白", 0, 100, 0, suffix="%")
         self.beauty_slim = _add_slider(grid, 3, "瘦脸", 0, 100, 0, suffix="%")
         self.beauty_eyes = _add_slider(grid, 4, "大眼", 0, 100, 0, suffix="%")
+        self.beauty_even_tone = _add_slider(grid, 6, "肤色均匀", 0, 100, 0, suffix="%")
+        self.beauty_eye_detail = _add_slider(grid, 7, "眼部清晰", 0, 100, 0, suffix="%")
+        self.beauty_lip_color = _add_slider(grid, 8, "唇色增强", 0, 100, 0, suffix="%")
+        self.beauty_under_eye = _add_slider(grid, 5, "黑眼圈淡化", 0, 100, 0, suffix="%")
         layout.addLayout(grid)
         layout.addStretch(1)
         self.auto_beauty_button = QPushButton("自动美颜")
@@ -795,6 +799,10 @@ class AdvancedPanel(QWidget):
             "whiten": self.beauty_whiten.value(),
             "slim": self.beauty_slim.value(),
             "enlarge_eyes": self.beauty_eyes.value(),
+            "even_tone": self.beauty_even_tone.value(),
+            "eye_detail": self.beauty_eye_detail.value(),
+            "lip_color": self.beauty_lip_color.value(),
+            "under_eye": self.beauty_under_eye.value(),
         }
 
     def set_face_count(self, count: int) -> None:
@@ -838,6 +846,10 @@ class AdvancedPanel(QWidget):
                 self.beauty_whiten.setValue(params.get("whiten", 0))
                 self.beauty_slim.setValue(params.get("slim", 0))
                 self.beauty_eyes.setValue(params.get("enlarge_eyes", 0))
+                self.beauty_even_tone.setValue(params.get("even_tone", 0))
+                self.beauty_eye_detail.setValue(params.get("eye_detail", 0))
+                self.beauty_lip_color.setValue(params.get("lip_color", 0))
+                self.beauty_under_eye.setValue(params.get("under_eye", 0))
 
 
 class GeometryPanel(EditorPanel):
