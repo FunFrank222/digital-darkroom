@@ -62,7 +62,10 @@ class ImageDocument:
         except OSError as exc:
             raise ImageLoadError(f"无法读取文件：{image_path}") from exc
 
-        decoded = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED)
+        try:
+            decoded = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED)
+        except cv2.error as exc:
+            raise ImageLoadError("文件不是有效图片，或图片内容已经损坏。") from exc
         if decoded is None:
             raise ImageLoadError("文件不是有效图片，或图片内容已经损坏。")
 
