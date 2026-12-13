@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+from photo_editor import APP_NAME
 from photo_editor.operations.basic import _load_text_font
 
 
@@ -187,9 +188,9 @@ def add_export_footer(
         ]
         draw.polygon(points, fill=ink)
     brand_x = cx + radius + margin * .44
-    draw.text((brand_x, center - card * .12), "数字暗房", fill=ink,
+    draw.text((brand_x, center - card * .12), APP_NAME, fill=ink,
               font=_load_text_font(round(design_width * .029)), anchor="lm")
-    draw.text((brand_x, center + card * .20), "DIGITAL DARKROOM", fill="#626168",
+    draw.text((brand_x, center + card * .20), "PHOTO EDITOR", fill="#626168",
               font=_load_text_font(round(design_width * .013)), anchor="lm")
     right = design_width - margin
     draw.text((right, center - card * .18), time_label, fill="#626168",

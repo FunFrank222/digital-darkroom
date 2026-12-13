@@ -94,7 +94,7 @@ class ImageView(QGraphicsView):
         frame.setPen(pen)
         self._scene.addItem(frame)
 
-        title = QGraphicsTextItem("把照片带进暗房")
+        title = QGraphicsTextItem("导入照片")
         title.setDefaultTextColor(QColor("#eef2f4"))
         title.setFont(QFont("Microsoft YaHei UI", 26, QFont.Weight.DemiBold))
         title.setPos(600 - title.boundingRect().width() / 2, 235)

@@ -98,7 +98,7 @@ def test_edit_existing_text_and_drag_respects_later_rotation(editor) -> None:
     window, path = editor
     assert window.open_image(path)
     panel = window.text_panel
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     panel.text_input.setText("Before")
     drag_overlay(window, QPoint(-35, 0))
     assert panel.x_position.value() < 50
@@ -107,7 +107,7 @@ def test_edit_existing_text_and_drag_respects_later_rotation(editor) -> None:
     window.rotate_image(1)
     rotated = window.document.render()
 
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     panel.text_entries.setCurrentIndex(1)
     assert panel.text_input.text() == "Before"
     panel.text_input.setText("After")
@@ -185,7 +185,7 @@ def test_typed_numbers_and_shortcut_undo_restore_controls_and_image(editor) -> N
     window.redo_action.trigger()
     assert exposure.value() == 0.7
 
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     text_input = window.text_panel.text_input
     text_input.setFocus()
     QTest.keyClicks(text_input, "AB")
@@ -219,7 +219,7 @@ def test_drag_is_one_undo_step_and_applied_tools_share_history(editor) -> None:
     click_button(window.detail_panel, "应用")
     states.append(window.document.render())
 
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     window.text_panel.text_input.setText("Edited")
     click_button(window.text_panel, "添加文字")
     states.append(window.document.render())
@@ -239,7 +239,7 @@ def test_drag_is_one_undo_step_and_applied_tools_share_history(editor) -> None:
     states.append(window.document.render())
     window.rotate_image(1)
 
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     focused_input = window.text_panel.text_input
     focused_input.setFocus()
     for index, expected in reversed(list(enumerate(states))):
@@ -349,7 +349,7 @@ def test_wheel_over_parameter_scrolls_only_the_editor(editor) -> None:
     window, path = editor
     window.parameters_right_action.setChecked(False)
     assert window.open_image(path)
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     window._size_workspace_tray(155)
     QApplication.processEvents()
     panel = window.text_panel
@@ -384,7 +384,7 @@ def test_wheel_over_parameter_scrolls_only_the_editor(editor) -> None:
 def test_three_text_entries_append_and_one_can_be_edited_and_exported(editor, tmp_path) -> None:
     window, path = editor
     assert window.open_image(path)
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     panel = window.text_panel
     for text in ("Title", "Subtitle", "Credit"):
         click_button(panel, "＋ 新增文字")

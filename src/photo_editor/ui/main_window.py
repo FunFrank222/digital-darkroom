@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from photo_editor import APP_NAME, __version__
 from photo_editor.advanced.watermark import add_export_footer, footer_timestamp
 from photo_editor.ui.image_view import array_to_qimage
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
@@ -115,7 +116,7 @@ class MainWindow(QMainWindow):
         # Keep QRunnable and its signal object alive until the queued UI callback runs.
         self._active_tasks: dict[int, ImageTask] = {}
 
-        self.setWindowTitle("数字暗房")
+        self.setWindowTitle(APP_NAME)
         self.resize(1360, 860)
         self.setMinimumSize(980, 640)
         self.setAcceptDrops(True)
@@ -182,7 +183,7 @@ class MainWindow(QMainWindow):
         self.zoom_out_action.setShortcut(QKeySequence.StandardKey.ZoomOut)
         self.zoom_out_action.triggered.connect(lambda: self.image_view.zoom_by(1 / 1.2))
 
-        self.about_action = QAction("关于数字暗房", self)
+        self.about_action = QAction(f"关于{APP_NAME}", self)
         self.about_action.triggered.connect(self._show_about)
 
         self.parameters_right_action = QAction("参数位置：下方", self)
@@ -220,7 +221,7 @@ class MainWindow(QMainWindow):
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        brand = QLabel("数字暗房")
+        brand = QLabel(APP_NAME)
         brand.setObjectName("workspaceBrand")
         toolbar.addWidget(brand)
         toolbar.addSeparator()
@@ -277,7 +278,7 @@ class MainWindow(QMainWindow):
             ("颜色", "color"),
             ("细节", "detail"),
             ("高级", "advanced"),
-            ("文字与水印", "text"),
+            ("文字", "text"),
         ):
             button = QPushButton(label)
             button.setObjectName("toolCategory")
@@ -1110,7 +1111,7 @@ class MainWindow(QMainWindow):
 
     def _update_window_title(self) -> None:
         if not self.document.is_open or self.document.source_path is None:
-            self.setWindowTitle("数字暗房")
+            self.setWindowTitle(APP_NAME)
             self.filename_label.clear()
             self.filename_label.setToolTip("")
             return
@@ -1118,7 +1119,7 @@ class MainWindow(QMainWindow):
         filename = self.document.source_path.name + dirty
         self.filename_label.setText(filename)
         self.filename_label.setToolTip(str(self.document.source_path))
-        self.setWindowTitle(f"{filename} — 数字暗房")
+        self.setWindowTitle(f"{filename} — {APP_NAME}")
 
     def _confirm_discard_changes(self) -> bool:
         if not self.document.is_open or self.undo_stack.isClean():
@@ -1149,8 +1150,8 @@ class MainWindow(QMainWindow):
     def _show_about(self) -> None:
         QMessageBox.about(
             self,
-            "关于数字暗房",
-            "数字暗房 1.0\n\n数字信号与图像处理课程实践项目。",
+            f"关于{APP_NAME}",
+            f"{APP_NAME} {__version__}\n\n数字信号与图像处理课程实践项目。",
         )
 
     def _restore_window_state(self) -> None:

@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 import cv2
 import numpy as np
 from time import monotonic, sleep
@@ -11,7 +11,11 @@ def test_main_window_starts_offscreen() -> None:
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
 
-    assert window.windowTitle() == "数字暗房"
+    assert window.windowTitle() == "集你太美"
+    assert window.findChild(QLabel, "workspaceBrand").text() == "集你太美"
+    assert window.about_action.text() == "关于集你太美"
+    assert window.tool_buttons["文字"].text() == "文字"
+    assert window.advanced_panel.tabs.tabText(1) == "水印"
     assert not window.document.is_open
     assert not window.close_action.isEnabled()
 
@@ -38,6 +42,7 @@ def test_undo_and_redo_update_the_document(tmp_path) -> None:
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     assert window.open_image(path)
+    assert window.windowTitle() == f"{path.name} — 集你太美"
 
     window._push_operation(EditOperation("rotate", "向左旋转 90°", {"turns": 1}))
     assert window.document.render().shape[:2] == (20, 10)
@@ -71,7 +76,7 @@ def test_color_and_text_panels_create_history_entries(tmp_path) -> None:
     assert window._active_preview.kind == "color"
     window.color_panel._apply()
 
-    window.tool_buttons["文字与水印"].click()
+    window.tool_buttons["文字"].click()
     window.text_panel.text_input.setText("课程设计")
     assert window._active_preview is not None
     assert window._active_preview.kind == "text"

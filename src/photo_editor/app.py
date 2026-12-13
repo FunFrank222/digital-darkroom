@@ -8,6 +8,7 @@ import sys
 from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from photo_editor import APP_NAME
 from photo_editor.ui.main_window import MainWindow
 from photo_editor.ui.styles import APPLICATION_STYLE
 
@@ -35,12 +36,13 @@ def _show_unhandled_exception(exc_type, exc_value, exc_traceback) -> None:
 
 def create_application(argv: list[str] | None = None) -> QApplication:
     QCoreApplication.setOrganizationName("JimeiUniversityCourseProject")
+    # Keep the existing QSettings key when changing the visible name.
     QCoreApplication.setApplicationName("数字暗房")
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(argv if argv is not None else sys.argv)
-    app.setApplicationDisplayName("数字暗房")
+    app.setApplicationDisplayName(APP_NAME)
     app.setStyle("Fusion")
     app.setStyleSheet(APPLICATION_STYLE)
     return app

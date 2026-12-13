@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from photo_editor import APP_NAME
 from photo_editor.operations.basic import EditOperation
 from photo_editor.ui.curve_editor import CurveEditor
 from photo_editor.ui.panel_widgets import EditorPanel, ParameterGrid
@@ -674,7 +675,7 @@ class AdvancedPanel(QWidget):
         hint.setObjectName("panelHint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.watermark_text = QLineEdit("数字暗房")
+        self.watermark_text = QLineEdit(APP_NAME)
         self.watermark_text.setPlaceholderText("水印文字；可改用 PNG 图片")
         layout.addWidget(self.watermark_text)
         self.watermark_image = QLineEdit()
