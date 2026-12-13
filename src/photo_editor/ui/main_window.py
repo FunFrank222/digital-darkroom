@@ -20,7 +20,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -46,7 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from photo_editor.advanced.watermark import add_export_footer
+from photo_editor.advanced.watermark import add_export_footer, footer_timestamp
 from photo_editor.ui.image_view import array_to_qimage
 from photo_editor.core.image_document import ImageDocument, ImageLoadError
 from photo_editor.advanced.face import FaceDetector, auto_beauty_params, draw_face_boxes
@@ -144,9 +143,8 @@ class MainWindow(QMainWindow):
         self.open_action.setStatusTip("打开一张待处理图片")
         self.open_action.triggered.connect(self.open_image_dialog)
 
-        self._export_footer = ("数字暗房", "")
-        self._export_footer_enabled = False
-        self.export_footer_action = QAction("导出水印设置与预览…", self)
+        self._export_footer: tuple[str, str, str] | None = None
+        self.export_footer_action = QAction("生成底栏水印…", self)
         self.export_footer_action.triggered.connect(self.configure_export_footer)
         self.save_as_action = QAction("另存为…", self)
         self.save_as_action.setShortcut(QKeySequence.StandardKey.Save)
@@ -243,6 +241,7 @@ class MainWindow(QMainWindow):
         self.save_as_action.changed.connect(
             lambda: export_button.setEnabled(self.save_as_action.isEnabled())
         )
+        toolbar.addAction(self.export_footer_action)
         toolbar.addWidget(export_button)
         self.addToolBar(toolbar)
 
@@ -529,6 +528,7 @@ class MainWindow(QMainWindow):
         self._pending_preview = False
         self._active_preview = None
         self._overlay_placement = None
+        self._export_footer = None
         self._detected_faces = []
         self._detected_landmarks = []
         self.image_view.set_image(pixels, reset_view=True)
@@ -553,18 +553,14 @@ class MainWindow(QMainWindow):
         if not self.document.is_open:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle("导出水印设置与预览")
+        dialog.setWindowTitle("生成底栏水印")
         layout = QVBoxLayout(dialog)
-        enabled = QCheckBox("另存为时自动添加底栏水印")
-        enabled.setChecked(self._export_footer_enabled)
-        layout.addWidget(enabled)
         fields = QFormLayout()
-        title = QLineEdit(self._export_footer[0])
-        caption = QLineEdit(self._export_footer[1])
-        for field in (title, caption):
-            field.setMaxLength(80)
-        fields.addRow("左侧署名", title)
-        fields.addRow("右侧说明", caption)
+        title = QLineEdit(self._export_footer[0] if self._export_footer else "光影手记")
+        title.setMaxLength(28)
+        time_label, timestamp = footer_timestamp(self.document.source_path)
+        fields.addRow("标题", title)
+        fields.addRow(time_label, QLabel(timestamp))
         layout.addLayout(fields)
         preview = QLabel()
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -572,23 +568,29 @@ class MainWindow(QMainWindow):
         pixels = self.document.render()
 
         def update_preview() -> None:
-            image = add_export_footer(pixels, title.text(), caption.text()) if enabled.isChecked() else pixels
+            image = add_export_footer(pixels, title.text(), timestamp, time_label)
             pixmap = QPixmap.fromImage(array_to_qimage(image))
             preview.setPixmap(pixmap.scaled(
-                620, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                720, 460, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
             ))
 
-        enabled.toggled.connect(update_preview)
-        title.textChanged.connect(update_preview)
-        caption.textChanged.connect(update_preview)
+        title.editingFinished.connect(update_preview)
         update_preview()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        export = buttons.addButton("导出带水印照片", QDialogButtonBox.ButtonRole.AcceptRole)
+        remove = buttons.addButton("移除底栏", QDialogButtonBox.ButtonRole.ResetRole)
+        remove.setEnabled(self._export_footer is not None)
         buttons.rejected.connect(dialog.reject)
+        export.clicked.connect(dialog.accept)
+        remove.clicked.connect(lambda: dialog.done(2))
         layout.addWidget(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._export_footer_enabled = enabled.isChecked()
-            self._export_footer = (title.text(), caption.text())
+        result = dialog.exec()
+        if result == QDialog.DialogCode.Accepted:
+            self._export_footer = (title.text(), timestamp, time_label)
+            self.save_image_as()
+        elif result == 2:
+            self._export_footer = None
+            self.statusBar().showMessage("已移除导出底栏水印", 3000)
 
     def save_image_as(self) -> bool:
         if not self.document.is_open:
@@ -610,7 +612,7 @@ class MainWindow(QMainWindow):
             output = output.with_suffix(".png")
         try:
             saved_path = self.document.save(
-                output, footer=self._export_footer if self._export_footer_enabled else None
+                output, footer=self._export_footer
             )
         except (OSError, ValueError) as exc:
             LOGGER.warning("Could not save image %s: %s", output, exc)
@@ -639,6 +641,7 @@ class MainWindow(QMainWindow):
         self._pending_preview = False
         self._active_preview = None
         self._overlay_placement = None
+        self._export_footer = None
         self._detected_faces = []
         self._detected_landmarks = []
         self._update_workspace_tray()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -139,29 +140,65 @@ def add_watermark(
     return np.ascontiguousarray(result)
 
 
-def add_export_footer(pixels: np.ndarray, title: str, caption: str = "") -> np.ndarray:
-    """Append a white caption strip without covering the photograph."""
+def footer_timestamp(path: Path | None) -> tuple[str, str]:
+    """Read capture time when available, otherwise label the local generation time."""
+    if path is not None:
+        try:
+            with Image.open(path) as photo:
+                exif = photo.getexif()
+                captured = exif.get_ifd(34665).get(36867) or exif.get(36867) or exif.get(306)
+                if captured:
+                    date = datetime.strptime(captured, "%Y:%m:%d %H:%M:%S")
+                    return "拍摄时间", date.strftime("%Y.%m.%d  %H:%M")
+        except (OSError, ValueError, TypeError, SyntaxError):
+            pass
+    return "生成时间", datetime.now().strftime("%Y.%m.%d  %H:%M")
+
+
+def add_export_footer(
+    pixels: np.ndarray, title: str, timestamp: str = "", time_label: str = "拍摄时间",
+) -> np.ndarray:
+    """Append the title strip and branded date card below the photograph."""
     photo = Image.fromarray(pixels).convert("RGBA" if pixels.ndim == 3 and pixels.shape[2] == 4 else "RGB")
     width, height = photo.size
-    strip = max(24, round(width * 0.105))
-    result = Image.new(photo.mode, (width, height + strip), "white")
-    result.paste(photo, (0, 0))
-    draw = ImageDraw.Draw(result)
-    margin = max(1, round(width * 0.035))
-    draw.rectangle((0, height, width - 1, height + max(1, strip // 25) - 1), fill="#252525")
-    if width < 12:
-        return np.asarray(result).copy()
+    # Lay out against a minimum canvas so all elements scale together on tiny images.
+    design_width = max(480, width)
+    header = round(design_width * 0.052)
+    card = round(design_width * 0.116)
+    footer = Image.new("RGB", (design_width, header + card), "#fcfbf8")
+    draw = ImageDraw.Draw(footer)
+    draw.rectangle((0, 0, design_width - 1, header - 1), fill="#141518")
+    draw.text((design_width / 2, header / 2), title[:28], fill="#f4f0e7",
+              font=_load_text_font(round(design_width * 0.024)), anchor="mm")
 
-    for text, side, limit, size in (
-        (title, "l", width * (0.53 if caption else 0.91), 0.033),
-        (caption, "r", width * (0.35 if title else 0.91), 0.021),
-    ):
-        font = _load_text_font(max(8, round(width * size)))
-        text = " ".join(text.split())
-        if draw.textlength(text, font=font) > limit:
-            while text and draw.textlength(text + "…", font=font) > limit:
-                text = text[:-1]
-            text = text + "…" if text else ""
-        x = margin if side == "l" else width - margin
-        draw.text((x, height + strip / 2), text, fill="#252525", font=font, anchor=side + "m")
+    margin = round(design_width * 0.035)
+    center = header + card / 2
+    radius = round(design_width * 0.024)
+    cx = margin + radius
+    ink = "#202124"
+    draw.ellipse((cx - radius, center - radius, cx + radius, center + radius), fill="#f3c74f")
+    # Original mark: a darkroom aperture with six offset blades.
+    angles = np.arange(6) * np.pi / 3
+    for angle in angles:
+        points = [
+            (cx + np.cos(angle + offset) * radius * scale,
+             center + np.sin(angle + offset) * radius * scale)
+            for offset, scale in ((0, .69), (.90, .69), (1.64, .24), (.40, .29))
+        ]
+        draw.polygon(points, fill=ink)
+    brand_x = cx + radius + margin * .44
+    draw.text((brand_x, center - card * .12), "数字暗房", fill=ink,
+              font=_load_text_font(round(design_width * .029)), anchor="lm")
+    draw.text((brand_x, center + card * .20), "DIGITAL DARKROOM", fill="#626168",
+              font=_load_text_font(round(design_width * .013)), anchor="lm")
+    right = design_width - margin
+    draw.text((right, center - card * .18), time_label, fill="#626168",
+              font=_load_text_font(round(design_width * .015)), anchor="rm")
+    draw.text((right, center + card * .14), timestamp, fill=ink,
+              font=_load_text_font(round(design_width * .027)), anchor="rm")
+    if design_width != width:
+        footer = footer.resize((width, max(1, round(footer.height * width / design_width))), Image.Resampling.LANCZOS)
+    result = Image.new(photo.mode, (width, height + footer.height))
+    result.paste(photo, (0, 0))
+    result.paste(footer, (0, height))
     return np.asarray(result).copy()

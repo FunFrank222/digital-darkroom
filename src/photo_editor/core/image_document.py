@@ -131,7 +131,7 @@ class ImageDocument:
 
     def save(
         self, path: str | Path, jpeg_quality: int = 95, *,
-        footer: tuple[str, str] | None = None,
+        footer: tuple[str, str, str] | None = None,
     ) -> Path:
         output_path = Path(path)
         suffix = output_path.suffix.lower()
