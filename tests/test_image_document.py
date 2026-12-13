@@ -43,6 +43,21 @@ def test_rejects_corrupted_supported_file(tmp_path: Path) -> None:
         ImageDocument().open(path)
 
 
+def test_rejects_empty_image_without_replacing_current_document(tmp_path: Path) -> None:
+    original = tmp_path / "sample.png"
+    write_png(original, np.zeros((5, 7, 3), dtype=np.uint8))
+    document = ImageDocument()
+    document.open(original)
+    empty = tmp_path / "empty.png"
+    empty.touch()
+
+    with pytest.raises(ImageLoadError, match="损坏"):
+        document.open(empty)
+
+    assert document.source_path == original
+    assert (document.width, document.height, document.channels) == (7, 5, 3)
+
+
 def test_close_clears_document(tmp_path: Path) -> None:
     path = tmp_path / "sample.png"
     write_png(path, np.zeros((5, 7, 3), dtype=np.uint8))
